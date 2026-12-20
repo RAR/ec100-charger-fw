@@ -13,7 +13,7 @@
 
 namespace oem {
 
-constexpr uint16_t OEM_FW_VERSION = 0x030D;
+constexpr uint16_t OEM_FW_VERSION = 0x030E;
 constexpr uint16_t HR_HEARTBEAT = 100, HR_EXT_FIRST = 101, HR_EXT_LAST = 107, HR_PAUSE = 110, HR_CLEAR_FAULT = 111,
                    HR_RELAY_CMD = 112, HR_CHARGE_NOW = 113, HR_REBOOT = 120;
 constexpr uint16_t REBOOT_MAGIC = 0xB007;
@@ -24,6 +24,8 @@ constexpr uint16_t HR_EXT_SOC = 104;
 // (42.00 V to Charge V), 132 A x10 per module (0 to Max current), 133 module mask (bit 0 = PSU1, bit 1 = PSU2).
 constexpr uint16_t HR_DIAG_SECONDS = 130, HR_DIAG_V = 131, HR_DIAG_A = 132, HR_DIAG_MASK = 133;
 constexpr uint16_t DIAG_MIN_V100 = 4200;
+// IR 19: seconds until the relay watchdog (HR 17) clears HR 112; 0 with the command off, 0xFFFF with the watchdog off.
+constexpr uint16_t IR_RELAY_WATCHDOG_LEFT = 19;
 constexpr uint16_t IR_PSU_BASE[2] = {20, 30};
 constexpr uint16_t IR_COUNT = 40;
 
@@ -77,16 +79,17 @@ class OemRegisters : public RegisterBank {
       return true;
     }
     const Status &st = *t_.st;
+    expire_relay_(t_.now_ms);
     switch (reg) {
       case 0: v = OEM_FW_VERSION; break;
       case 1: v = uint16_t(st.state); break;
       case 2: v = uint16_t(st.hold); break;
       case 3: v = st.error; break;
       case 4: {
-        const bool bits[9] = {st.cooling, st.no_current, st.stale, st.session_active, t_.relay_closed, st.online > 0,
-                              t_.psu[0]->is_online(), t_.psu[1]->is_online(), st.diag};
+        const bool bits[10] = {st.cooling, st.no_current, st.stale, st.session_active, t_.relay_closed, st.online > 0,
+                               t_.psu[0]->is_online(), t_.psu[1]->is_online(), st.diag, relay_expired_};
         v = 0;
-        for (int b = 0; b < 9; b++) v = uint16_t(v | (bits[b] ? 1u << b : 0u));
+        for (int b = 0; b < 10; b++) v = uint16_t(v | (bits[b] ? 1u << b : 0u));
         break;
       }
       case 5: v = st.source; break;  // active source: 0 Panel, 1 Pylontech, 2 Modbus, 3 EG4, 4 JK, 5 JK-PB
@@ -107,7 +110,18 @@ class OemRegisters : public RegisterBank {
       case 16: v = uint16_t(t_.uptime_s >> 16); break;
       case 17: v = uint16_t(t_.uptime_s & 0xFFFF); break;
       case 18: v = 0; break;  // reserved (was "source age", never implemented); IR 4 bit 2 is the stale flag
-      default: v = 0xFFFF; break;  // 19: reserved
+      case IR_RELAY_WATCHDOG_LEFT: {
+        const uint32_t timeout = relay_timeout_ms_();
+        if (timeout == 0) {
+          v = 0xFFFF;
+        } else if (!relay_cmd_) {
+          v = 0;
+        } else {
+          v = uint16_t((timeout - (t_.now_ms - relay_cmd_ms_) + 999) / 1000);  // rounded up: 0 only once expired
+        }
+        break;
+      }
+      default: v = 0xFFFF; break;
     }
     return true;
   }
@@ -120,6 +134,7 @@ class OemRegisters : public RegisterBank {
     } else if (reg == HR_PAUSE) {
       v = paused_;
     } else if (reg == HR_RELAY_CMD) {
+      expire_relay_(t_.now_ms);
       v = relay_cmd_;
     } else if (reg == HR_CLEAR_FAULT || reg == HR_CHARGE_NOW || reg == HR_REBOOT) {
       v = 0;  // commands, not state
@@ -160,7 +175,11 @@ class OemRegisters : public RegisterBank {
     cmd_ = Commands{};
     return c;
   }
-  bool relay_command() const { return relay_cmd_; }
+  // HR 112 for the relay logic, after the watchdog has had its say. Called every controller tick.
+  bool relay_command(uint32_t now) {
+    expire_relay_(now);
+    return relay_cmd_;
+  }
   Limits modbus_limits(const Settings &s, uint32_t now) const { return modbus_.limits(s, now); }
   void forget_modbus_stop() { modbus_.forget_stop(); }
 
@@ -206,6 +225,8 @@ class OemRegisters : public RegisterBank {
     if (c == live_) return 0;
     const bool line = c.hr[HR_MODBUS_ADDR] != live_.hr[HR_MODBUS_ADDR] ||
                       c.hr[HR_MODBUS_BAUD] != live_.hr[HR_MODBUS_BAUD];
+    // The relay watchdog turned on: a command already running gets a full period from now.
+    if (live_.hr[HR_RELAY_WATCHDOG_S] == 0) relay_cmd_ms_ = t_.now_ms;
     live_ = c;
     cmd_.settings_changed = true;
     cmd_.line_changed = cmd_.line_changed || line;
@@ -231,13 +252,32 @@ class OemRegisters : public RegisterBank {
           cmd_.pause = paused_;
           break;
         case HR_CLEAR_FAULT: cmd_.clear_fault = true; break;
-        case HR_RELAY_CMD: relay_cmd_ = v[i] != 0; break;
+        case HR_RELAY_CMD:  // only this write of 1 renews the watchdog; either value clears a trip
+          relay_cmd_ = v[i] != 0;
+          relay_cmd_ms_ = t_.now_ms;
+          relay_expired_ = false;
+          break;
         case HR_CHARGE_NOW: cmd_.charge_now = true; break;
         case HR_REBOOT: cmd_.reboot = true; break;
         default: break;
       }
     }
     return 0;
+  }
+
+  uint32_t relay_timeout_ms_() const { return uint32_t(live_.get(HR_RELAY_WATCHDOG_S)) * 1000u; }
+
+  // The relay watchdog (HR 17): an ON command not written again within the timeout is cleared, not just overridden,
+  // so HR 112 reads 0 and nothing but a new write closes the contact again. While the watchdog is off the time
+  // doesn't run, so turning it on gives a running command a full period.
+  void expire_relay_(uint32_t now) {
+    const uint32_t timeout = relay_timeout_ms_();
+    if (timeout == 0 || !relay_cmd_) {
+      relay_cmd_ms_ = now;
+    } else if (now - relay_cmd_ms_ >= timeout) {
+      relay_cmd_ = false;
+      relay_expired_ = true;
+    }
   }
 
   // HR 130-133: every value checked against the live Charge V and Max current before anything is stored.
@@ -285,7 +325,8 @@ class OemRegisters : public RegisterBank {
   uint32_t heartbeat_ms_ = 0;
   bool heartbeat_seen_ = false;
   Commands cmd_;
-  bool paused_ = false, relay_cmd_ = false;
+  bool paused_ = false, relay_cmd_ = false, relay_expired_ = false;
+  uint32_t relay_cmd_ms_ = 0;
 };
 
 }  // namespace oem

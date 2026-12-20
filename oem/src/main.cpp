@@ -253,7 +253,7 @@ int main() {
       st = g_ctl.tick(settings, lim, adc_v, now);
       const bool faulted = st.state == charge::State::FAULT || st.error == E_BATTERY_SENSE || !can;
       relay = g_relay.update(RelayMode(settings.get(HR_RELAY_MODE)), st.session_active, st.paused, faulted,
-                             g_regs.relay_command(), now);
+                             g_regs.relay_command(now), now);
       hw::pin_write(board::RELAY, relay);
     }
 

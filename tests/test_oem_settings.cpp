@@ -70,6 +70,7 @@ static void test_defaults_and_ranges() {
   CHECK(s.get(HR_START_V) == 4200 && s.get(HR_STOP_V) == 5760);
   CHECK(s.get(HR_FALLBACK_A) == 0 && s.get(HR_BACKLIGHT_S) == 120);
   CHECK(s.get(HR_MODULE_FALLBACK_V) == 5400 && s.get(HR_MODULE_FALLBACK_A) == 5);
+  CHECK(s.get(HR_RELAY_WATCHDOG_S) == 0);  // off: the Modbus relay command has no dead-man unless asked for
   Settings c = s;
   apply_clamps(c);
   CHECK(c == s);  // the defaults already satisfy every clamp
@@ -113,7 +114,7 @@ static void test_record_round_trip() {
   s.set(HR_ADC_TRIM, -7);
   uint8_t rec[RECORD_BYTES];
   encode_record(s, 0x01020304, rec);
-  CHECK(rec[0] == 'O' && rec[1] == 'S' && rec[2] == 1 && rec[3] == 17);
+  CHECK(rec[0] == 'O' && rec[1] == 'S' && rec[2] == 1 && rec[3] == 18);
   CHECK(rec[4] == 0x04 && rec[7] == 0x01);
   Settings d{};
   uint32_t seq = 0;
@@ -146,6 +147,12 @@ static void test_record_with_other_register_count() {
   CHECK(decode_record(rec, d, seq) && seq == 5);
   CHECK(d.get(HR_MAX_CURRENT) == 75 && d.get(HR_CHARGE_V) == 5520 && d.get(HR_SOURCE_MODE) == 2);
   CHECK(d.get(Hr(16)) == default_settings().get(Hr(16)));
+  // A 3.13 record (17 registers): all of them are kept, and the relay watchdog added in 3.14 is off.
+  encode_record(s, 5, rec);
+  rec[3] = 17;
+  rec[8 + 2 * 17] = 0x55;
+  resign(rec);
+  CHECK(decode_record(rec, d, seq) && d.get(Hr(16)) == s.get(Hr(16)) && d.get(HR_RELAY_WATCHDOG_S) == 0);
   // A newer firmware's record with more registers: the first HR_COUNT are kept.
   encode_record(s, 6, rec);
   rec[3] = RECORD_MAX_REGS;

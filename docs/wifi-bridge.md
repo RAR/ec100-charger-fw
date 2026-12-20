@@ -22,6 +22,14 @@ charger, each on its own RS485 line: `esphome/eco-charger-a.yaml` and `esphome/e
 - **YamBMS relay.** Each bridge subscribes to YamBMS over MQTT and writes HR 100-107 every 5 s (see
   [Modbus source](limit-sources.md#modbus-source-yambms-through-the-bridge)). In Panel mode the charger only shows the SOC (HR 104) on
   its LCD and IR 13; in Modbus mode it charges within the relayed limits.
+- **Generator relay.** With Relay mode set to Modbus, the "Generator relay" switch is the contact (HR 112). Set
+  "Relay watchdog" (HR 17, firmware 3.14; 30 s or more, 60 s is a good value) and the charger opens the contact by itself
+  when nobody says ON any more (see [Modbus](modbus.md)). While the switch is on, the bridge says ON again every
+  10 s, but only while Home Assistant is connected to it: when Home Assistant, the WiFi, the bridge or the RS485 line
+  is gone, the generator stops after the watchdog time. "Relay watchdog left" and "Relay watchdog expired" show what
+  it is doing. With the watchdog at 0 (the default) the contact stays as last set, whatever happens to the link.
+  Something else connected to the bridge's API as Home Assistant is (subscribed to its states) counts as Home
+  Assistant here.
 - Line sharing is done by the local `rs485_mux` component (`esphome/components/rs485_mux`).
 - Flash it once over USB: `esphome run esphome/eco-charger-a.yaml` (or `-b`). After that, use OTA.
 
