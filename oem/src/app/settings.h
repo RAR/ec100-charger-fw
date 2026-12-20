@@ -1,4 +1,4 @@
-// oem/src/app/settings.h: the persisted settings, one uint16 per Modbus holding register 0-16 (spec §4), with their
+// oem/src/app/settings.h: the persisted settings, one uint16 per Modbus holding register 0-17 (spec §4), with their
 // ranges, defaults and the cross-field clamps of spec §2.3. Voltages are V x 100, cell voltages V x 1000.
 #pragma once
 #include <cstdint>
@@ -23,7 +23,8 @@ enum Hr : uint8_t {
   HR_ADC_TRIM = 14,       // per mille, signed (stored as int16 in the uint16)
   HR_MODULE_FALLBACK_V = 15,  // stored default 0x0101, V x 100
   HR_MODULE_FALLBACK_A = 16,  // stored default 0x0104, A per module
-  HR_COUNT = 17,
+  HR_RELAY_WATCHDOG_S = 17,   // relay mode Modbus: HR 112 goes back to 0 this long after its last ON write; 0 = never
+  HR_COUNT = 18,
 };
 
 struct HrRange {
@@ -34,6 +35,7 @@ constexpr HrRange HR_RANGES[HR_COUNT] = {
     {2, 100, 10},  {4700, 5780, 5760}, {0, 99, 20},    {1, 100, 100},  {4200, 5280, 4200}, {4700, 5780, 5760},
     {0, 5, 0},     {1, 247, 1},        {0, 3, 0},      {0, 20, 0},     {0, 2, 0},          {0, 3600, 120},
     {3400, 3580, 3550}, {3200, 3550, 3400}, {-50, 50, 0}, {4800, 5440, 5400}, {0, 10, 5},
+    {0, 3600, 0},
 };
 
 constexpr int32_t START_STOP_GAP_CV = 500;  // Start V <= Stop V - 5.0 V

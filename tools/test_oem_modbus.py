@@ -182,6 +182,20 @@ def test_set_settings_reads_then_writes_the_span_as_one_block():
     assert port.writes == [read_request(1, 3, 0, 17), write_multiple(1, 1, [5700, 20, 100, 4200, 5700])]
 
 
+def test_set_relay_watchdog_reads_hr17_too():
+    port = settings_port(DEFAULT_HR + [0])
+    run(port, build_parser().parse_args(["--port", "x", "set", "17=60"]), out=lambda s: None)
+    assert port.writes == [read_request(1, 3, 0, 18), write_multiple(1, 17, [60])]
+
+
+def test_status_shows_the_relay_watchdog():
+    assert "relay watchdog" not in "\n".join(decode_status(ir_block()))  # 0xFFFF: off, or firmware before 3.14
+    text = "\n".join(decode_status(ir_block(i19=42, i4=0b10000)))
+    assert "relay watchdog  42 s left" in text
+    text = "\n".join(decode_status(ir_block(i19=0, i4=1 << 9)))
+    assert "relay watchdog  relay command off" in text and "flags        relay watchdog expired" in text
+
+
 def test_set_single_setting_is_one_fc16():
     port = settings_port()
     run(port, build_parser().parse_args(["--port", "x", "set", "0=20"]), out=lambda s: None)

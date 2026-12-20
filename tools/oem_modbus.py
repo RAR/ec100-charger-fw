@@ -4,10 +4,11 @@
 Usage: oem_modbus.py --port /dev/cu.usbserial-XXXX status [--watch SECONDS]
        oem_modbus.py --port ... get 0 1 2
        oem_modbus.py --port ... set 1=5700 5=5700      (settings: read HR 0-16, then one FC 16, checked as a whole)
+       oem_modbus.py --port ... set 17=60               (relay watchdog, firmware 3.14: HR 112 clears 60 s after its last ON)
        oem_modbus.py --port ... pause on|off | charge-now | clear-fault | relay on|off | reboot-bootloader
        oem_modbus.py --port ... diag VOLTS AMPS_PER_MODULE psu1|psu2|both SECONDS | diag off
 
-A set of settings only (HR 0-16) reads HR 0-16, applies the values and writes the span from the lowest to the highest
+A set of settings only (HR 0-17) reads HR 0-16 (HR 0-17 if HR 17 is being set), applies the values and writes the span from the lowest to the highest
 given register as one FC 16, so the firmware validates the result as a whole and the order doesn't matter. Other
 registers go out as one write per run of consecutive registers; if a later one fails, those already applied are
 printed.
@@ -23,7 +24,8 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from oem_image import crc16_modbus  # noqa: E402
 
-HR_SETTINGS = 17  # HR 0-16
+HR_SETTINGS = 18  # HR 0-17
+HR_SETTINGS_3_13 = 17  # HR 0-16: all there is before firmware 3.14, which refuses a read that includes HR 17
 HR_PAUSE, HR_CLEAR_FAULT, HR_RELAY_CMD, HR_CHARGE_NOW, HR_REBOOT = 110, 111, 112, 113, 120
 HR_DIAG_SECONDS = 130  # 130 seconds, 131 V x100, 132 A x10 per module, 133 module mask (firmware 3.1)
 REBOOT_MAGIC = 0xB007
@@ -39,14 +41,15 @@ ERRORS = {0: "none", 12: "BMS alarm", 13: "setpoint mismatch", 14: "output overv
           16: "charging without current (warning)", 17: "battery reading implausible"}
 ERRORS.update({n: "module alarm" for n in range(1, 12)})
 FLAGS = ["cooling", "no current", "source stale", "session active", "relay closed", "AC present", "PSU1 online",
-         "PSU2 online", "diagnostic override"]
+         "PSU2 online", "diagnostic override", "relay watchdog expired"]
 SOURCES = ["Panel", "Pylontech", "Modbus", "EG4", "JK", "JK-PB"]
 PSU_STATUS = ["online", "faulted", "cooling", "standby"]
 HR_ADC_TRIM = 14  # signed (int16)
 HR_NAMES = {0: "Max current, A", 1: "Charge V, V x100", 2: "Start SOC, %", 3: "Stop SOC, %", 4: "Start V, V x100",
             5: "Stop V, V x100", 6: "Source mode", 7: "Modbus address", 8: "Modbus baud", 9: "Fallback current, A",
             10: "Relay mode", 11: "Backlight timeout, s", 12: "Max cell V, V x1000", 13: "Cell resume V, V x1000",
-            14: "ADC trim, per mille", 15: "Module fallback V, V x100", 16: "Module fallback A per module"}
+            14: "ADC trim, per mille", 15: "Module fallback V, V x100", 16: "Module fallback A per module",
+            17: "Relay watchdog, s (0 = off)"}
 
 
 class ModbusError(Exception):
@@ -222,11 +225,12 @@ def write_registers(port, addr, items, timeout=0.5, applied=None):
 
 
 def write_settings(port, addr, items, timeout=0.5):
-    """Settings (HR 0-16) as one FC 16 over the current values, so the clamps see the final result, not each step."""
-    hr = read_registers(port, addr, 3, 0, HR_SETTINGS, timeout)
+    """Settings (HR 0-17) as one FC 16 over the current values, so the clamps see the final result, not each step."""
+    lo, hi = min(r for r, _ in items), max(r for r, _ in items)
+    # HR 17 is only read when it is being set, so the other settings still work on firmware before 3.14.
+    hr = read_registers(port, addr, 3, 0, max(HR_SETTINGS_3_13, hi + 1), timeout)
     for reg, v in items:
         hr[reg] = v
-    lo, hi = min(r for r, _ in items), max(r for r, _ in items)
     transact(port, write_multiple(addr, lo, hr[lo:hi + 1]), timeout)
 
 
@@ -268,6 +272,8 @@ def decode_status(ir):
         f"CVL / CCL    {scaled(ir[14], 100, ' V')}  {scaled(ir[15], 10, ' A')}",
         f"uptime       {uptime} s",
     ]
+    if ir[19] != NA_U:  # the relay watchdog (HR 17) is on
+        lines.append(f"relay watchdog  {ir[19]} s left" if ir[19] else "relay watchdog  relay command off")
     for k, base in enumerate((20, 30), start=1):
         p = ir[base:base + 10]
         st = [PSU_STATUS[b] for b in range(4) if p[0] >> b & 1]

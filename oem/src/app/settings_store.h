@@ -3,7 +3,7 @@
 // record with the highest sequence number, so a torn write (power lost mid-record) only loses that record.
 //
 // Record, 48 bytes = 6 doublewords, little-endian:
-//   0 magic 'O','S' | 2 version | 3 register count | 4 seq u32 | 8 hr[17] u16 | 42 zero x4 | 46 CRC-16 of bytes 0..45
+//   0 magic 'O','S' | 2 version | 3 register count | 4 seq u32 | 8 hr[18] u16 | 44 zero x2 | 46 CRC-16 of bytes 0..45
 // The CRC sits in the last doubleword, which is programmed last.
 #pragma once
 #include <cstdint>

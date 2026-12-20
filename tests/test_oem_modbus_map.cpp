@@ -51,7 +51,7 @@ void test_status_registers() {
   g.run_s(60);  // past the module soft-start
   const Status &st = g.ctl.status();
   CHECK(st.state == State::CHARGING);
-  CHECK(g.ir(0) == 0x030D);
+  CHECK(g.ir(0) == 0x030E);
   CHECK(g.ir(1) == 2);
   CHECK(g.ir(2) == 0);
   CHECK(g.ir(3) == 0);
@@ -193,7 +193,7 @@ void test_psu_block() {
   CHECK(g.ir(35) == 350);
   CHECK(g.ir(38) == 0x0001 && g.ir(39) == 0x0001);
   CHECK(g.ir(30) & (1u << 1));  // bit 0 of the alarm word is in the stock mask: faulted
-  CHECK(g.ir(19) == 0xFFFF);
+  CHECK(g.ir(19) == 0xFFFF);  // relay watchdog off: no time left to show
   uint16_t v = 0;
   CHECK(!g.regs.read_input(40, v));
   CHECK(!g.regs.read_input(0xFFFF, v));
@@ -309,9 +309,9 @@ void test_runtime_registers() {
   CHECK(g.regs.take_commands().reboot);
 
   CHECK(g.write1(112, 1) == 0);
-  CHECK(g.regs.relay_command() && g.hr(112) == 1);
+  CHECK(g.regs.relay_command(g.tel.now_ms) && g.hr(112) == 1);
   CHECK(g.write1(112, 2) == MB_EX_ILLEGAL_VALUE);
-  CHECK(g.regs.relay_command());
+  CHECK(g.regs.relay_command(g.tel.now_ms));
 
   CHECK(g.write1(101, 5500) == 0);
   CHECK(g.hr(101) == 5500);
@@ -327,9 +327,9 @@ void test_runtime_registers() {
 
   uint16_t v = 0;
   CHECK(g.write1(99, 1) == MB_EX_ILLEGAL_ADDRESS);
-  CHECK(g.write1(17, 1) == MB_EX_ILLEGAL_ADDRESS);
+  CHECK(g.write1(18, 1) == MB_EX_ILLEGAL_ADDRESS);
   CHECK(g.write1(108, 1) == MB_EX_ILLEGAL_ADDRESS);
-  CHECK(!g.regs.read_holding(99, v) && !g.regs.read_holding(17, v) && !g.regs.read_holding(121, v));
+  CHECK(!g.regs.read_holding(99, v) && !g.regs.read_holding(18, v) && !g.regs.read_holding(121, v));
   uint16_t span[85] = {};
   span[0] = 20;
   CHECK(g.regs.write_holding(16, span, 85) == MB_EX_ILLEGAL_ADDRESS);  // 16-100 crosses a gap
@@ -365,6 +365,63 @@ void test_clamps() {
   CHECK(violates_clamps(s));
 }
 
+// HR 17 (seconds, 0 = off) is a dead-man for the HR 112 relay command: only a write of 1 to HR 112 renews it.
+void test_relay_watchdog() {
+  const uint16_t EXPIRED = 1u << 9;
+  Rig g;
+  g.tel.now_ms = 1000;
+  // Off (the default): the command stays as written, however long the master is away.
+  CHECK(g.hr(17) == 0 && g.write1(112, 1) == 0);
+  CHECK(g.regs.relay_command(4000000) && g.ir(19) == 0xFFFF && !(g.ir(4) & EXPIRED));
+
+  // Turned on later, the time runs from then, not from the old write.
+  g.tel.now_ms = 4000000;
+  CHECK(g.write1(17, 60) == 0 && g.regs.take_commands().settings_changed);
+  CHECK(g.write1(17, 3601) == MB_EX_ILLEGAL_VALUE);
+  CHECK(g.regs.relay_command(4000000) && g.ir(19) == 60);
+  g.tel.now_ms = 4059999;
+  CHECK(g.regs.relay_command(4059999) && g.ir(19) == 1 && g.hr(112) == 1);
+  g.tel.now_ms = 4060000;
+  CHECK(!g.regs.relay_command(4060000));
+  CHECK(g.hr(112) == 0 && g.ir(19) == 0 && (g.ir(4) & EXPIRED));
+  // Expired means cleared: time passing, or the watchdog being turned off, doesn't bring the command back.
+  CHECK(g.write1(17, 0) == 0 && !g.regs.relay_command(4070000) && g.hr(112) == 0);
+  CHECK(g.ir(4) & EXPIRED);
+  CHECK(g.write1(17, 60) == 0);
+
+  // A new ON clears the flag and starts a full period; each ON renews it.
+  g.tel.now_ms = 5000000;
+  CHECK(g.write1(112, 1) == 0 && !(g.ir(4) & EXPIRED) && g.ir(19) == 60);
+  g.tel.now_ms = 5050000;
+  CHECK(g.ir(19) == 10 && g.write1(112, 1) == 0 && g.ir(19) == 60);
+  CHECK(g.regs.relay_command(5109999));
+  // Reads, the HR 100 heartbeat and other writes don't renew it.
+  g.tel.now_ms = 5100000;
+  const uint16_t hb[8] = {1, 5600, 100, 0, 50, 5200, 3300, 0};
+  CHECK(g.regs.write_holding(100, hb, 8) == 0 && g.write1(110, 0) == 0 && g.write1(11, 60) == 0);
+  CHECK(g.hr(112) == 1 && g.ir(19) == 10);
+  g.tel.now_ms = 5110000;
+  CHECK(g.hr(112) == 0 && (g.ir(4) & EXPIRED));  // a read sees the expiry without waiting for the next tick
+  CHECK(!g.regs.relay_command(5110000));
+
+  // OFF opens at once and also clears the flag; OFF as part of a block doesn't arm anything.
+  CHECK(g.write1(112, 0) == 0 && !(g.ir(4) & EXPIRED) && g.ir(19) == 0);
+  CHECK(g.write1(112, 1) == 0 && g.write1(112, 0) == 0 && !g.regs.relay_command(5110000));
+  g.tel.now_ms = 5200000;
+  CHECK(!g.regs.relay_command(5200000) && !(g.ir(4) & EXPIRED));
+
+  // A shorter timeout applies to the command already running.
+  CHECK(g.write1(112, 1) == 0);
+  g.tel.now_ms = 5230000;
+  CHECK(g.write1(17, 20) == 0 && !g.regs.relay_command(5230000) && (g.ir(4) & EXPIRED));
+
+  // The millisecond clock wrapping (49.7 days) doesn't trip or stall it.
+  g.tel.now_ms = 0xFFFFFF00u;
+  CHECK(g.write1(112, 1) == 0);
+  CHECK(g.regs.relay_command(0xFFFFFF00u + 19999u));
+  CHECK(!g.regs.relay_command(0xFFFFFF00u + 20000u));
+}
+
 void test_relay_leaving_modbus() {
   RelayLogic r;
   CHECK(r.update(RelayMode::MODBUS, false, false, false, true, 1000));
@@ -394,7 +451,7 @@ void test_wire_round_trip() {
   const size_t n = modbus_handle(1, req, 8, resp, g.regs);
   CHECK(n == 3 + 80 + 2);
   CHECK(resp[1] == 4 && resp[2] == 80);
-  CHECK(resp[3] == 0x03 && resp[4] == 0x0D);
+  CHECK(resp[3] == 0x03 && resp[4] == 0x0E);
   CHECK(resp[3 + 2 * 6] == (5760 >> 8) && resp[4 + 2 * 6] == (5760 & 0xFF));
   CHECK(resp[3 + 2 * 19] == 0xFF && resp[4 + 2 * 19] == 0xFF);
   const uint16_t rcrc = crc16_modbus(resp, n - 2);
@@ -482,6 +539,7 @@ int main() {
   test_runtime_registers();
   test_clamps();
   test_relay_leaving_modbus();
+  test_relay_watchdog();
   test_wire_round_trip();
   test_diag_registers();
   test_external_soc_display();

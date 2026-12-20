@@ -12,7 +12,7 @@ constexpr uint32_t RELAY_OFF_DELAY_MS = 10000;
 
 class RelayLogic {
  public:
-  // modbus_cmd is HR 112.
+  // modbus_cmd is HR 112, already cleared by its watchdog (HR 17) if that ran out.
   bool update(RelayMode mode, bool session_active, bool paused, bool faulted, bool modbus_cmd, uint32_t now_ms) {
     // Back in Auto, a contact Modbus left closed gets the full end delay rather than one timed from a stale session.
     if (mode == RelayMode::AUTO && mode_ != RelayMode::AUTO) last_wanted_ms_ = now_ms;

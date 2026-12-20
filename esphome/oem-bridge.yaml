@@ -157,6 +157,17 @@ switch:
     address: 110
     bitmask: 1
     icon: mdi:pause-circle
+  # The generator contact while Relay mode is Modbus (HR 112). With a Relay watchdog set (HR 17, firmware 3.14) the
+  # charger turns this off again that long after the last ON, so it has to be renewed: the interval below does that,
+  # and turning the switch on again from an automation does too.
+  - platform: modbus_controller
+    modbus_controller_id: charger
+    id: relay_command
+    name: Generator relay
+    register_type: holding
+    address: 112
+    bitmask: 1
+    icon: mdi:engine
 
 interval:
   - interval: 1s
@@ -167,6 +178,21 @@ interval:
           then:
             - logger.log: "Passthrough idle for the timeout: back to Modbus polling"
             - script.execute: passthrough_off
+  # Renews the relay watchdog: HR 112 = 1 again every 10 s while Generator relay is on, but only while Home Assistant
+  # is connected to this bridge. Without Home Assistant the bridge stops renewing, so the charger opens the contact
+  # when the watchdog runs out, as it does when the bridge or the RS485 link is gone. Set the watchdog to 30 s or more.
+  - interval: 10s
+    then:
+      - if:
+          condition:
+            and:
+              - api.connected:
+                  state_subscription_only: true
+              - lambda: return id(relay_command).state && !id(mux).passthrough() && !id(mux).exclusive();
+          then:
+            - lambda: |-
+                auto cmd = modbus_controller::ModbusCommandItem::create_write_single_command(id(charger), 112, 1);
+                id(charger)->queue_command(cmd);
   # YamBMS's limits for Source mode Modbus (firmware 3.6), and its SOC for the Panel display (3.5): one FC 16 of
   # HR 100-107 (heartbeat first) every 5 s while the line is Modbus's, CVL and CCL have both arrived within 60 s and
   # charging_allowed has been seen at all. YamBMS publishes binary sensors only on change (retained), so
@@ -491,6 +517,20 @@ sensor:
     device_class: duration
     accuracy_decimals: 0
     entity_category: diagnostic
+  # Seconds until the relay watchdog turns Generator relay off (IR 19, firmware 3.14): 0 with the relay command off,
+  # unknown with the watchdog off or on older firmware.
+  - platform: modbus_controller
+    modbus_controller_id: charger
+    name: Relay watchdog left
+    register_type: read
+    address: 19
+    value_type: U_WORD
+    unit_of_measurement: s
+    device_class: duration
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    filters:
+      - lambda: "return x == 65535 ? NAN : x;"
   # --- per module: PSU1 at IR 20, PSU2 at IR 30 ---
   - platform: modbus_controller
     modbus_controller_id: charger
@@ -705,6 +745,14 @@ binary_sensor:
     address: 4
     bitmask: 0x100
     entity_category: diagnostic
+  # The relay watchdog turned Generator relay off (firmware 3.14); the next relay command clears it.
+  - platform: modbus_controller
+    modbus_controller_id: charger
+    name: Relay watchdog expired
+    register_type: read
+    address: 4
+    bitmask: 0x200
+    device_class: problem
   - platform: modbus_controller
     modbus_controller_id: charger
     name: PSU1 online
@@ -916,6 +964,21 @@ number:
     max_value: 10
     step: 1
     unit_of_measurement: A
+    mode: box
+    entity_category: config
+    skip_updates: 5
+  # HR 17 (firmware 3.14): Generator relay goes off this long after its last ON; 0 = never. Read on its own
+  # (force_new_range), so on older firmware only this read is refused and the other settings still arrive.
+  - platform: modbus_controller
+    modbus_controller_id: charger
+    name: Relay watchdog
+    address: 17
+    force_new_range: true
+    value_type: U_WORD
+    min_value: 0
+    max_value: 3600
+    step: 1
+    unit_of_measurement: s
     mode: box
     entity_category: config
     skip_updates: 5

@@ -159,7 +159,7 @@ session is inactive, the hold reason is "waiting for start condition".
 |---|---|
 | **Auto** (default) | Closed while a session is active, whether or not AC is present: the generator is what brings AC. Opens 10 s after the session ends, on pause, or on a fault that isn't caused by missing AC. |
 | **Off** | Always open. |
-| **Modbus** | Follows HR 112. |
+| **Modbus** | Follows HR 112. With a relay watchdog set (HR 17, firmware 3.14), HR 112 goes back to 0 that long after its last write of 1. |
 
 ## 3. Display and keys
 
@@ -227,7 +227,7 @@ turns off after *Backlight timeout*.
 | 1 | State | 0 BOOT, 1 WAIT_BMS, 2 CHARGING, 3 HOLD, 4 FAULT |
 | 2 | Hold reason | 0 none, 1 paused, 2 not allowed, 3 BMS alarm, 4 BMS blocking, 5 cell high, 6 budget < 2 A, 7 waiting for start |
 | 3 | Error code | 0 or 1–16 (§3) |
-| 4 | Flags | b0 cooling, b1 no current, b2 source stale, b3 session active, b4 relay closed, b5 AC present, b6 PSU1 online, b7 PSU2 online |
+| 4 | Flags | b0 cooling, b1 no current, b2 source stale, b3 session active, b4 relay closed, b5 AC present, b6 PSU1 online, b7 PSU2 online, b8 diagnostic override, b9 relay watchdog expired (3.14; cleared by the next write to HR 112) |
 | 5 | Active source | 0 Panel, 1 Pylontech, 2 Modbus |
 | 6 | Target voltage | V × 100 |
 | 7 | Target current | A × 10 |
@@ -241,6 +241,7 @@ turns off after *Backlight timeout*.
 | 15 | CCL in use | A × 10 |
 | 16–17 | Uptime | s, u32, high word first |
 | 18 | Source age | s (0xFFFF = never) |
+| 19 | Relay watchdog time left (firmware 3.14) | s; 0 with the relay command off, 0xFFFF with the watchdog off (HR 17 = 0) |
 | 20–29 | PSU 1 | see below |
 | 30–39 | PSU 2 | see below |
 
@@ -282,6 +283,7 @@ Settings, persisted:
 | 14 | ADC trim, per mille | −50 … +50 | 0 |
 | 15 | Module fallback V (stored default), V × 100 | 4800–5440 | 5400 |
 | 16 | Module fallback A per module (stored default) | 0–10 | 5 |
+| 17 | Relay watchdog, s (firmware 3.14): HR 112 is cleared this long after its last write of 1 | 0 (off) – 3600 | 0 |
 
 The clamps from §2.3 apply to these writes too. A write that breaks a clamp gets exception 03. Mode and baud changes take effect after the
 reply has been sent.
@@ -300,7 +302,7 @@ Runtime, not persisted:
 | 107 | External battery current, A × 10, signed, positive = charging (0x7FFF = unknown) |
 | 110 | Pause (0/1) |
 | 111 | Write 1 to clear the fault |
-| 112 | Relay command (0/1, used in Modbus relay mode) |
+| 112 | Relay command (0/1, used in Modbus relay mode). With HR 17 set, a 1 has to be written again within that time or it reads 0 again; IR 19 is the time left |
 | 113 | Write 1 to charge now |
 | 120 | Write 0xB007 to reboot into the bootloader (after the reply has been sent) |
 | 130 | Diagnostic override (firmware 3.1): seconds left; write 1–600 to start with HR 131–133, 0 to stop. The modules in the mask leave standby at that voltage and current whatever the session or pause says; any pause command, a fault or the timeout ends it. IR 4 bit 8 is set while it runs |

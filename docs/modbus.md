@@ -17,20 +17,35 @@ T="--port /dev/cu.usbserial-XXXX"
 .venv/bin/python tools/oem_modbus.py $T pause on             # also: charge-now, clear-fault, relay on|off
 ```
 
-The register map (input registers, settings HR 0-16, and the runtime registers at HR 100-120) is in
+The register map (input registers, settings HR 0-17, and the runtime registers at HR 100-120) is in
 [spec §4](history/superpowers/specs/2026-10-14-oem-board-firmware-design.md). Values are raw integers, so Charge V is volts × 100.
 `not available` values (0xFFFF unsigned, 0x7FFF signed) print as `n/a`. An exception reply prints its name and exits 1; no
 reply exits 2. Exception 06 means the menu is open on the panel.
 
-A write that breaks a clamp is refused with exception 03 and nothing is stored. A `set` of settings only (HR 0-16) first
-reads HR 0-16, then writes the span from the lowest to the highest given register as one FC 16. The firmware checks
+A write that breaks a clamp is refused with exception 03 and nothing is stored. A `set` of settings only (HR 0-17) first
+reads HR 0-16 (and HR 17 if it is being set), then writes the span from the lowest to the highest given register as one FC 16. The firmware checks
 the result as a whole, so the order of the values doesn't matter: `set 1=5700 5=5700` works from the defaults, although
 Charge V alone below Stop V would be refused. Other registers are written one run of consecutive registers at a time;
 if a later write fails, the tool prints the registers it had already applied.
 
-Relay mode 2 (Modbus, HR 10) has no dead-man until the phase-3b heartbeat: the contact stays as the master last set it
-(HR 112), even if the master goes away, and also through a fault (Auto opens it on a fault; Modbus leaves that to the
-master).
+**Relay mode 2 (Modbus, HR 10).** The contact follows HR 112, also through a fault (Auto opens it on a fault; Modbus
+leaves that to the master, so a generator can warm up and cool down unloaded). Charging doesn't depend on it.
+
+**Relay watchdog (HR 17, firmware 3.14).** By default (HR 17 = 0) the contact stays as the master last set it, even if
+the master goes away. Set HR 17 to a time in seconds (up to 3600) and the master has to keep saying ON:
+- Each write of 1 to HR 112 starts the time again. Nothing else does: not polling, not the HR 100 heartbeat, not other
+  writes. A write of 0 opens the contact at once.
+- When the time runs out, HR 112 itself goes back to 0 and the contact opens. Only a new write of 1 closes it again,
+  so a link that comes back or a mode change doesn't restart the generator.
+- IR 19 is the time left in seconds (0 with the command off, 0xFFFF with the watchdog off). IR 4 bit 9 is set once the
+  watchdog has opened the contact, until the next write to HR 112.
+- HR 17 is stored with the settings; HR 112 is 0 after any restart. Lowering HR 17 below the time already gone opens
+  the contact at once.
+- For example `oem_modbus.py ... set 17=60`, then `relay on` at least every 60 s (every 10 to 20 s leaves room for a
+  lost write).
+
+The watchdog covers the master and the link. If the charger's own firmware hangs, its hardware watchdog restarts it,
+and the contact is open after a restart.
 
 Input register 18 is reserved and reads 0 (the spec's "source age" was never implemented). IR 4 bit 2 says whether the
 configured source is stale, and E15 in IR 3 shows the fallback.
