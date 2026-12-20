@@ -6,12 +6,12 @@
 
 #include "esphome/components/json/json_util.h"
 #include "esphome/components/network/util.h"
+#include "esphome/components/sha256/sha256.h"
 #include "esphome/core/application.h"
 #include "esphome/core/log.h"
 
 #ifdef USE_ESP32
 #include <esp_heap_caps.h>
-#include <mbedtls/sha256.h>
 #endif
 
 namespace esphome {
@@ -202,10 +202,13 @@ void ChargerUpdate::download_task_(void *param) {
       d->error = "the download was cut short";
     } else {
 #ifdef USE_ESP32
-      uint8_t sum[32];
-      mbedtls_sha256(d->data.data(), size, sum, 0);
+      // ESPHome's own SHA-256: ESP-IDF 6 (mbedtls 4) no longer has mbedtls/sha256.h. The hasher stays in this frame.
+      sha256::SHA256 hasher;
+      hasher.init();
+      hasher.add(d->data.data(), size);
+      hasher.calculate();
       char hex[65];
-      for (int i = 0; i < 32; i++) std::snprintf(hex + 2 * i, 3, "%02x", sum[i]);
+      hasher.get_hex(hex);  // lower case, as the manifest's
       if (self->latest_sha256_ != hex) d->error = "the download's SHA-256 doesn't match the manifest";
 #endif
     }
