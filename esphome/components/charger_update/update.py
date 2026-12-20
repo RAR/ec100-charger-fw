@@ -7,7 +7,7 @@ from esphome.const import CONF_UART_ID
 
 from . import charger_update_ns
 
-AUTO_LOAD = ["json"]
+AUTO_LOAD = ["json", "sha256"]
 DEPENDENCIES = ["http_request", "modbus_controller", "rs485_mux", "uart"]
 
 CONF_MUX_ID = "mux_id"
