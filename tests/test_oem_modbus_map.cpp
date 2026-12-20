@@ -51,7 +51,7 @@ void test_status_registers() {
   g.run_s(60);  // past the module soft-start
   const Status &st = g.ctl.status();
   CHECK(st.state == State::CHARGING);
-  CHECK(g.ir(0) == 0x030E);
+  CHECK(g.ir(0) == 0x030F);
   CHECK(g.ir(1) == 2);
   CHECK(g.ir(2) == 0);
   CHECK(g.ir(3) == 0);
@@ -195,7 +195,7 @@ void test_psu_block() {
   CHECK(g.ir(30) & (1u << 1));  // bit 0 of the alarm word is in the stock mask: faulted
   CHECK(g.ir(19) == 0xFFFF);  // relay watchdog off: no time left to show
   uint16_t v = 0;
-  CHECK(!g.regs.read_input(40, v));
+  CHECK(!g.regs.read_input(50, v));
   CHECK(!g.regs.read_input(0xFFFF, v));
 }
 
@@ -451,13 +451,13 @@ void test_wire_round_trip() {
   const size_t n = modbus_handle(1, req, 8, resp, g.regs);
   CHECK(n == 3 + 80 + 2);
   CHECK(resp[1] == 4 && resp[2] == 80);
-  CHECK(resp[3] == 0x03 && resp[4] == 0x0E);
+  CHECK(resp[3] == 0x03 && resp[4] == 0x0F);
   CHECK(resp[3 + 2 * 6] == (5760 >> 8) && resp[4 + 2 * 6] == (5760 & 0xFF));
   CHECK(resp[3 + 2 * 19] == 0xFF && resp[4 + 2 * 19] == 0xFF);
   const uint16_t rcrc = crc16_modbus(resp, n - 2);
   CHECK(resp[n - 2] == (rcrc & 0xFF) && resp[n - 1] == (rcrc >> 8));
 
-  req[5] = 41;  // 0-40: IR 40 doesn't exist
+  req[5] = 51;  // 0-50: IR 50 doesn't exist
   const uint16_t crc2 = crc16_modbus(req, 6);
   req[6] = uint8_t(crc2 & 0xFF);
   req[7] = uint8_t(crc2 >> 8);
@@ -505,7 +505,7 @@ void test_diag_registers() {
   CHECK(g.write1(130, 5) == MB_EX_ILLEGAL_VALUE);  // mask 0: nothing to wake
   CHECK(!g.regs.take_commands().diag_start);
   uint16_t v;
-  CHECK(!g.regs.read_holding(134, v) && g.write1(134, 1) == MB_EX_ILLEGAL_ADDRESS);
+  CHECK(!g.regs.read_holding(135, v) && g.write1(135, 1) == MB_EX_ILLEGAL_ADDRESS);
 }
 
 void test_external_soc_display() {
@@ -527,6 +527,140 @@ void test_external_soc_display() {
   CHECK(g.write1(104, 100) == 0 && g.regs.external_soc(g.tel.now_ms) == 100);
 }
 
+// One pass of a probe on its own bus: requests reach the modules, replies reach the probe.
+void probe_pass(FakeBus &bus, CanProbe &probe, std::vector<FakeModule *> mods, uint32_t now) {
+  probe.loop(now);
+  std::vector<CanFrame> reqs;
+  reqs.swap(bus.pending);
+  for (const auto &q : reqs) {
+    for (auto *m : mods) {
+      CanFrame rep{};
+      if (m->handle(q, rep)) probe.on_frame(rep);
+    }
+  }
+}
+
+void test_can_probe() {
+  Rig g;
+  FakeBus bus;
+  CanProbe probe{bus};
+  g.tel.probe = &probe;
+  g.tel.can_started = true;
+  g.tel.can_err = 0x7F600053;  // REC 0x7F, TEC 0x60, last error 5, error passive + warning
+  g.tel.can_rx_frames = 1234;
+  CHECK(g.ir(40) == 1234);
+  CHECK(g.ir(41) == 0x0153);
+  CHECK(g.ir(42) == 0x7F60);
+  CHECK(g.ir(43) == 0xFFFF);  // no probe yet
+  for (uint16_t r = 44; r < 50; r++) CHECK(g.ir(r) == 0xFFFF);
+  uint16_t v;
+  CHECK(!g.regs.read_input(50, v));
+  CHECK(g.hr(134) == 0);
+
+  // HR 134 takes 0 or 1 only, on its own; 1 asks main for a probe, 0 doesn't.
+  CHECK(g.write1(134, 2) == MB_EX_ILLEGAL_VALUE);
+  CHECK(g.write1(134, 0) == 0);
+  CHECK(!g.regs.take_commands().can_probe);
+  const uint16_t two[2] = {1, 1};
+  CHECK(g.regs.write_holding(133, two, 2) == MB_EX_ILLEGAL_ADDRESS);
+  CHECK(g.regs.write_holding(134, two, 2) == MB_EX_ILLEGAL_ADDRESS);
+  CHECK(g.write1(134, 1) == 0);
+  CHECK(g.regs.take_commands().can_probe);
+
+  // A module on address 2 and one that came up on address 5: one read of 0x0006 to address 0, both found.
+  FakeModule m2{2}, m5{5};
+  uint32_t now = 1000;
+  probe.request(now);
+  CHECK(probe.busy());
+  CHECK(g.ir(41) == 0x0353);
+  CHECK(g.ir(43) == 0);
+  probe_pass(bus, probe, {&m2, &m5}, now);
+  CHECK(bus.sent.size() == 1);
+  CHECK(bus.sent[0].id == 0x108082FE);
+  CHECK(bus.sent[0].data[0] == 0x00 && bus.sent[0].data[1] == 0x06);
+  CHECK(g.ir(43) == 2);
+  CHECK(g.ir(44) == 2 && g.ir(45) == 0x0102);
+  CHECK(g.ir(46) == 5 && g.ir(47) == 0x0105);
+  CHECK(g.ir(48) == 0xFFFF && g.ir(49) == 0xFFFF);
+  for (; now < 1000 + PROBE_LISTEN_MS - 1; now++) probe_pass(bus, probe, {&m2, &m5}, now);
+  CHECK(probe.busy());
+  probe_pass(bus, probe, {&m2, &m5}, ++now);
+  CHECK(!probe.busy());
+  CHECK(bus.sent.size() == 1);  // one request per probe
+  CHECK(g.ir(41) == 0x0153);
+
+  // Outside the window nothing is recorded; other registers, failed reads and write replies never are.
+  CanFrame f{0x1083827E, 8, {0x00, 0x06, 0x01, 0x03, 0, 0, 0, 0}};
+  probe.on_frame(f);
+  CHECK(g.ir(43) == 2);
+  probe.request(now);
+  probe_pass(bus, probe, {}, now);
+  CHECK(g.ir(43) == 0);  // a new probe drops the old results; nobody answered this one
+  CHECK(g.ir(44) == 0xFFFF);
+  CanFrame other = f;
+  other.data[1] = 0x07;
+  probe.on_frame(other);
+  CanFrame failed = f;
+  failed.data[0] = 0x20;
+  probe.on_frame(failed);
+  CanFrame write = f;
+  write.id = 0x1083817E;
+  probe.on_frame(write);
+  CHECK(g.ir(43) == 0);
+  // More replies than are kept: all counted, the first three kept.
+  for (uint8_t a = 3; a < 8; a++) {
+    CanFrame r{0x1080827Eu | uint32_t(a) << 16, 8, {0x00, 0x06, 0x01, a, 0, 0, 0, 0}};
+    probe.on_frame(r);
+  }
+  CHECK(g.ir(43) == 5);
+  CHECK(g.ir(44) == 3 && g.ir(45) == 0x0103);
+  CHECK(g.ir(48) == 5 && g.ir(49) == 0x0105);
+
+  // A full TX queue: the probe keeps trying for PROBE_QUEUE_MS, then gives up with no replies.
+  bus.full = true;
+  const size_t sent = bus.sent.size();
+  probe.request(now);
+  for (uint32_t t = 0; t < PROBE_QUEUE_MS; t++) probe_pass(bus, probe, {&m2}, now + t);
+  CHECK(probe.busy());
+  probe_pass(bus, probe, {&m2}, now + PROBE_QUEUE_MS);
+  CHECK(!probe.busy());
+  CHECK(bus.sent.size() == sent);
+  CHECK(g.ir(43) == 0);
+
+  // Without a probe object (and CAN not started) the block still reads.
+  g.tel.probe = nullptr;
+  g.tel.can_started = false;
+  g.tel.can_err = 0;
+  CHECK(g.ir(41) == 0 && g.ir(43) == 0xFFFF && g.ir(44) == 0xFFFF);
+}
+
+// The rectifier drivers treat a probe reply like any other good read: liveness for their own address, nothing else.
+void test_can_probe_with_rectifiers() {
+  Rig g;
+  CanProbe probe{g.bus};
+  g.run_s(5);
+  CHECK(g.r1.is_online() && g.r2.is_online());
+  g.m2.muted = true;
+  g.run_s(10);
+  CHECK(g.r1.is_online() && !g.r2.is_online());
+  probe.request(g.now);
+  probe.loop(g.now);
+  std::vector<CanFrame> reqs;
+  reqs.swap(g.bus.pending);
+  for (const auto &q : reqs) {
+    for (FakeModule *m : {&g.m1, &g.m2}) {
+      CanFrame rep{};
+      if (!m->handle(q, rep)) continue;
+      probe.on_frame(rep);
+      g.r1.on_frame(rep, g.now);
+      g.r2.on_frame(rep, g.now);
+    }
+  }
+  CHECK(probe.count() == 1 && probe.reply(0).addr == 1 && probe.reply(0).slot == 0x0101);
+  g.run_s(5);
+  CHECK(g.r1.is_online() && !g.r2.is_online());
+}
+
 int main() {
   test_status_registers();
   test_source_registers();
@@ -543,5 +677,7 @@ int main() {
   test_wire_round_trip();
   test_diag_registers();
   test_external_soc_display();
+  test_can_probe();
+  test_can_probe_with_rectifiers();
   return test_result("test_oem_modbus_map");
 }

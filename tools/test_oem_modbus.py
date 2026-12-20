@@ -536,3 +536,36 @@ def test_modbus_reboot_refused_busy_by_312_stops():
     with pytest.raises(UpdateError, match="menu is open"):
         modbus_reboot(port, 1, log=lambda s: None)
     assert len(port.writes) == 2
+
+
+def test_can_probe_writes_hr134_then_reads_ir_40_to_49():
+    can = [1234, 0x0100, 0, 2, 1, 0x0101, 5, 0x0102, 0xFFFF, 0xFFFF]
+    port = FakePort(lambda req: req if req[1] == 6 else read_reply(req, can))
+    lines, slept = [], []
+    run(port, build_parser().parse_args(["--port", "x", "can-probe"]), out=lines.append, sleep=slept.append)
+    assert port.writes == [write_single(1, 134, 1), read_request(1, 4, 40, 10)]
+    assert slept == [om.CAN_PROBE_WAIT_S]
+    text = "\n".join(lines)
+    assert "CAN          started, no errors flagged" in text
+    assert "replies      1234 received" in text
+    assert "probe        2 replies" in text
+    assert "  address 1: slot ID 01 01" in text and "  address 5: slot ID 01 02" in text
+
+
+def test_can_decoder_errors_and_no_probe():
+    text = "\n".join(om.decode_can([0, 0x0037, 0x0CFF, 0xFFFF] + [0xFFFF] * 6))
+    assert "CAN          NOT started, bus off, error passive, error warning" in text
+    assert "TX counter 255, RX counter 12, last error: no acknowledge" in text
+    assert "probe        none since boot" in text
+    text = "\n".join(om.decode_can([7, 0x0300, 0, 5, 1, 0x0101, 2, 0x0102, 3, 0x0103]))
+    assert "probe        5 replies (still listening)" in text and "and 2 more not kept" in text
+    text = "\n".join(om.decode_can([7, 0x0100, 0, 1, 1, 0x0101, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF]))
+    assert "probe        1 reply" in text and "address 65535" not in text
+    text = "\n".join(om.decode_can([7, 0x0100, 0, 0] + [0xFFFF] * 6))
+    assert "probe        0 replies" in text
+
+
+def test_can_probe_on_older_firmware_says_so():
+    port = FakePort(lambda req: with_crc(bytes([req[0], req[1] | 0x80, 2])))
+    with pytest.raises(SystemExit, match="3.15"):
+        run(port, build_parser().parse_args(["--port", "x", "can-probe"]), out=lambda s: None, sleep=lambda s: None)

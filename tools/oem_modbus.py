@@ -6,6 +6,7 @@ Usage: oem_modbus.py --port /dev/cu.usbserial-XXXX status [--watch SECONDS]
        oem_modbus.py --port ... set 1=5700 5=5700      (settings: read HR 0-16, then one FC 16, checked as a whole)
        oem_modbus.py --port ... set 17=60               (relay watchdog, firmware 3.14: HR 112 clears 60 s after its last ON)
        oem_modbus.py --port ... pause on|off | charge-now | clear-fault | relay on|off | reboot-bootloader
+       oem_modbus.py --port ... can-probe               (firmware 3.15: which module addresses answer on CAN)
        oem_modbus.py --port ... diag VOLTS AMPS_PER_MODULE psu1|psu2|both SECONDS | diag off
 
 A set of settings only (HR 0-17) reads HR 0-16 (HR 0-17 if HR 17 is being set), applies the values and writes the span from the lowest to the highest
@@ -30,6 +31,10 @@ HR_PAUSE, HR_CLEAR_FAULT, HR_RELAY_CMD, HR_CHARGE_NOW, HR_REBOOT = 110, 111, 112
 HR_DIAG_SECONDS = 130  # 130 seconds, 131 V x100, 132 A x10 per module, 133 module mask (firmware 3.1)
 REBOOT_MAGIC = 0xB007
 IR_COUNT = 40
+HR_CAN_PROBE = 134  # write 1: one read of the slot ID to CAN address 0 (firmware 3.15)
+IR_CAN, IR_CAN_COUNT = 40, 10  # 40 replies received, 41 state, 42 REC << 8 | TEC, 43 probe replies, 44-49 address, slot
+CAN_PROBE_WAIT_S = 1.5  # the firmware collects replies for 1 s
+CAN_LAST_ERRORS = ["none", "stuff", "form", "no acknowledge", "bit recessive", "bit dominant", "CRC", "?"]
 NA_U, NA_S = 0xFFFF, 0x7FFF
 
 EXCEPTIONS = {1: "illegal function", 2: "illegal address", 3: "illegal value",
@@ -286,6 +291,30 @@ def decode_status(ir):
     return lines
 
 
+def decode_can(ir):
+    """Lines describing IR 40-49 (firmware 3.15): the CAN controller's state and the last probe's replies."""
+    if len(ir) < IR_CAN_COUNT:
+        raise ValueError(f"need {IR_CAN_COUNT} registers, got {len(ir)}")
+    state = [n for b, n in ((2, "bus off"), (1, "error passive"), (0, "error warning")) if ir[1] >> b & 1]
+    lines = [
+        f"CAN          {'started' if ir[1] >> 8 & 1 else 'NOT started'}, {', '.join(state) or 'no errors flagged'}",
+        f"replies      {ir[0]} received from modules since boot (wraps at 65536)",
+        f"errors       TX counter {ir[2] & 0xFF}, RX counter {ir[2] >> 8}, last error: "
+        f"{CAN_LAST_ERRORS[ir[1] >> 4 & 7]}",
+    ]
+    if ir[3] == NA_U:
+        lines.append("probe        none since boot")
+        return lines
+    lines.append(f"probe        {ir[3]} {'reply' if ir[3] == 1 else 'replies'}"
+                 f"{' (still listening)' if ir[1] >> 9 & 1 else ''}")
+    for i in range(min(ir[3], 3)):
+        addr, slot = ir[4 + 2 * i], ir[5 + 2 * i]
+        lines.append(f"  address {addr}: slot ID {slot >> 8:02X} {slot & 0xFF:02X}")
+    if ir[3] > 3:
+        lines.append(f"  and {ir[3] - 3} more not kept")
+    return lines
+
+
 def parse_assignment(text):
     reg, sep, val = text.partition("=")
     if not sep:
@@ -338,6 +367,16 @@ def run(port, a, out=print, sleep=time.sleep):
                      (HR_DIAG_SECONDS + 2, round(amps * 10)), (HR_DIAG_SECONDS + 3, DIAG_MASKS[a.args[2]])]
         write_registers(port, a.addr, items, a.timeout)
         out("ok")
+    elif cmd == "can-probe":
+        try:
+            write_registers(port, a.addr, [(HR_CAN_PROBE, 1)], a.timeout)
+        except ModbusException as e:
+            if e.code == 2:
+                raise SystemExit("can-probe needs firmware 3.15 or later") from None
+            raise
+        sleep(CAN_PROBE_WAIT_S)
+        for line in decode_can(read_registers(port, a.addr, 4, IR_CAN, IR_CAN_COUNT, a.timeout)):
+            out(line)
     else:
         items = {"pause": [(HR_PAUSE, int(a.value == "on") if cmd == "pause" else 0)],
                  "charge-now": [(HR_CHARGE_NOW, 1)], "clear-fault": [(HR_CLEAR_FAULT, 1)],
@@ -369,6 +408,8 @@ def build_parser():
         sub.add_parser(name).add_argument("value", choices=["on", "off"])
     for name in ("charge-now", "clear-fault", "reboot-bootloader"):
         sub.add_parser(name)
+    sub.add_parser("can-probe", help="ask every module on the CAN bus for its slot ID, at any address, and show the "
+                                     "CAN error state (firmware 3.15)")
     d = sub.add_parser("diag", help="hold modules out of standby at V / A for a while (firmware 3.1), or 'diag off'")
     d.add_argument("args", nargs="+", metavar="VOLTS AMPS psu1|psu2|both SECONDS | off")
     return ap

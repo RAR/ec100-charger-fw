@@ -31,6 +31,7 @@ struct FakeModule {
     ok = true;
     auto t = [](float x) { return uint64_t(std::lround(double(x) * 1024.0)); };
     switch (reg) {
+      case 0x0006: return (uint64_t(0x0100) | addr) << 32;  // slot ID: top pin 1, bottom pin = the address
       case 0x0100: return uint64_t(std::lround(vout_set * 1023.0f));
       case 0x0101: return uint64_t(std::lround(default_v * 1023.0f));
       case 0x0104: return uint64_t(std::lround(default_a * 1023.0f / 52.0f));
@@ -49,10 +50,13 @@ struct FakeModule {
 
   bool handle(const oem::CanFrame &req, oem::CanFrame &rep) {
     if (muted || req.len != 8 || ((req.id >> 23) & 0x3F) != 0x21 || !(req.id & 0x80)) return false;
-    if (((req.id >> 16) & 0x7F) != addr) return false;
+    const uint8_t to = (req.id >> 16) & 0x7F;
     const uint8_t cmd = (req.id >> 8) & 0xFF;
+    // Address 0 is a broadcast; only reads to it are modelled, answered under the module's own address (assumed: the
+    // captures say both modules answer, not which address the replies carry).
+    if (to != addr && !(to == 0 && cmd == 0x82)) return false;
     const uint16_t reg = uint16_t((req.data[0] & 0x0F) << 8 | req.data[1]);
-    rep.id = req.id & ~0x80u;
+    rep.id = (req.id & ~0x007F0080u) | uint32_t(addr) << 16;
     rep.len = 8;
     for (int i = 0; i < 8; i++) rep.data[i] = req.data[i];
     if (cmd == 0x82) {

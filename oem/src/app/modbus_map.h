@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 
+#include "app/can_probe.h"
 #include "app/controller.h"
 #include "app/modbus_rtu.h"
 #include "app/modbus_source.h"
@@ -13,7 +14,7 @@
 
 namespace oem {
 
-constexpr uint16_t OEM_FW_VERSION = 0x030E;
+constexpr uint16_t OEM_FW_VERSION = 0x030F;
 constexpr uint16_t HR_HEARTBEAT = 100, HR_EXT_FIRST = 101, HR_EXT_LAST = 107, HR_PAUSE = 110, HR_CLEAR_FAULT = 111,
                    HR_RELAY_CMD = 112, HR_CHARGE_NOW = 113, HR_REBOOT = 120;
 constexpr uint16_t REBOOT_MAGIC = 0xB007;
@@ -27,7 +28,13 @@ constexpr uint16_t DIAG_MIN_V100 = 4200;
 // IR 19: seconds until the relay watchdog (HR 17) clears HR 112; 0 with the command off, 0xFFFF with the watchdog off.
 constexpr uint16_t IR_RELAY_WATCHDOG_LEFT = 19;
 constexpr uint16_t IR_PSU_BASE[2] = {20, 30};
-constexpr uint16_t IR_COUNT = 40;
+// CAN diagnostics (firmware 3.15). IR 40: replies received from the modules since boot (wraps at 65536). IR 41: b0
+// error warning, b1 error passive, b2 bus off, b4-6 last error code (all from the controller's error register), b8
+// controller started, b9 probe under way. IR 42: receive error counter << 8 | transmit error counter. IR 43: replies
+// to the last probe (0xFFFF: no probe since boot). IR 44-49: the first three replies as address, slot ID pairs
+// (0xFFFF where there was none). HR 134: write 1 to send a probe (CanProbe); reads 0.
+constexpr uint16_t IR_CAN_BASE = 40, IR_COUNT = 50;
+constexpr uint16_t HR_CAN_PROBE = 134;
 
 struct Commands {         // what main.cpp applies after the reply has gone out (M8, M9)
   bool settings_changed = false;  // live settings were changed: mark dirty for the 5 s save
@@ -36,6 +43,7 @@ struct Commands {         // what main.cpp applies after the reply has gone out 
   bool clear_fault = false, charge_now = false, reboot = false;
   bool line_changed = false;      // HR 7 or 8 changed
   bool diag_start = false, diag_stop = false;
+  bool can_probe = false;         // HR 134
   uint16_t diag_seconds = 0, diag_v100 = 0, diag_a10 = 0, diag_mask = 0;
 };
 
@@ -48,6 +56,10 @@ struct Telemetry {        // live references main.cpp fills once; read on demand
   uint32_t uptime_s;
   uint32_t now_ms;
   bool menu_open;
+  const CanProbe *probe = nullptr;
+  bool can_started = false;
+  uint32_t can_err = 0;        // the controller's error register: b0-2 state, b4-6 last error, TEC at 16, REC at 24
+  uint16_t can_rx_frames = 0;  // module replies received since boot
 };
 
 // Scaled to the nearest integer, then saturated; NaN is "not available" (M10).
@@ -73,6 +85,10 @@ class OemRegisters : public RegisterBank {
 
   bool read_input(uint16_t reg, uint16_t &v) override {
     if (reg >= IR_COUNT) return false;
+    if (reg >= IR_CAN_BASE) {
+      v = can_register_(reg - IR_CAN_BASE);
+      return true;
+    }
     if (reg >= IR_PSU_BASE[0]) {
       const int k = reg >= IR_PSU_BASE[1] ? 1 : 0;
       v = psu_register_(k, reg - IR_PSU_BASE[k]);
@@ -136,7 +152,7 @@ class OemRegisters : public RegisterBank {
     } else if (reg == HR_RELAY_CMD) {
       expire_relay_(t_.now_ms);
       v = relay_cmd_;
-    } else if (reg == HR_CLEAR_FAULT || reg == HR_CHARGE_NOW || reg == HR_REBOOT) {
+    } else if (reg == HR_CLEAR_FAULT || reg == HR_CHARGE_NOW || reg == HR_REBOOT || reg == HR_CAN_PROBE) {
       v = 0;  // commands, not state
     } else if (reg == HR_DIAG_SECONDS) {
       v = uint16_t(t_.ctl->diag_remaining_s(t_.now_ms));
@@ -167,6 +183,11 @@ class OemRegisters : public RegisterBank {
     const bool runtime = (start >= HR_PAUSE && last <= HR_CHARGE_NOW) || (start == HR_REBOOT && n == 1);
     if (runtime) return write_runtime_(start, v, n);
     if (start >= HR_DIAG_SECONDS && last <= HR_DIAG_MASK) return write_diag_(start, v, n);
+    if (start == HR_CAN_PROBE && n == 1) {
+      if (v[0] > 1) return MB_EX_ILLEGAL_VALUE;
+      if (v[0] == 1) cmd_.can_probe = true;
+      return 0;
+    }
     return MB_EX_ILLEGAL_ADDRESS;
   }
 
@@ -193,6 +214,22 @@ class OemRegisters : public RegisterBank {
   void sync_pause(bool p) { paused_ = p; }
 
  private:
+  uint16_t can_register_(int off) const {
+    const CanProbe *p = t_.probe;
+    switch (off) {
+      case 0: return t_.can_rx_frames;
+      case 1:
+        return uint16_t((t_.can_err & 0x77u) | (t_.can_started ? 1u << 8 : 0u) | (p && p->busy() ? 1u << 9 : 0u));
+      case 2: return uint16_t((t_.can_err >> 24 & 0xFFu) << 8 | (t_.can_err >> 16 & 0xFFu));
+      case 3: return p && p->ran() ? p->count() : 0xFFFF;
+      default: {
+        const int i = (off - 4) / 2;
+        if (!p || !p->ran() || i >= p->count() || i >= PROBE_REPLIES) return 0xFFFF;
+        return (off - 4) % 2 == 0 ? p->reply(i).addr : p->reply(i).slot;
+      }
+    }
+  }
+
   uint16_t psu_register_(int k, int off) const {
     const Rectifier &r = *t_.psu[k];
     switch (off) {
