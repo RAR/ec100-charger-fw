@@ -25,7 +25,7 @@ charger, each on its own RS485 line: `esphome/eco-charger-a.yaml` and `esphome/e
 - **Generator relay.** With Relay mode set to Modbus, the "Generator relay" switch is the contact (HR 112). Set
   "Relay watchdog" (HR 17, firmware 3.14; 30 s or more, 60 s is a good value) and the charger opens the contact by itself
   when nobody says ON any more (see [Modbus](modbus.md)). While the switch is on, the bridge says ON again every
-  10 s, but only while Home Assistant is connected to it: when Home Assistant, the WiFi, the bridge or the RS485 line
+  10 s (not within 15 s of the switch going off), but only while Home Assistant is connected to it: when Home Assistant, the WiFi, the bridge or the RS485 line
   is gone, the generator stops after the watchdog time. "Relay watchdog left" and "Relay watchdog expired" show what
   it is doing. With the watchdog at 0 (the default) the contact stays as last set, whatever happens to the link.
   Something else connected to the bridge's API as Home Assistant is (subscribed to its states) counts as Home

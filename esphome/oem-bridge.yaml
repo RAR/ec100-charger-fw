@@ -168,6 +168,8 @@ switch:
     address: 112
     bitmask: 1
     icon: mdi:engine
+    on_turn_off:
+      - lambda: id(relay_off_ms) = millis() | 1;
 
 interval:
   - interval: 1s
@@ -188,7 +190,11 @@ interval:
             and:
               - api.connected:
                   state_subscription_only: true
-              - lambda: return id(relay_command).state && !id(mux).passthrough() && !id(mux).exclusive();
+              # Not within 15 s of the switch going off: a poll answered just before the OFF write goes out shows the
+              # switch as on again for a moment, and a renewal then would turn the generator back on.
+              - lambda: |-
+                  const bool off_recently = id(relay_off_ms) != 0 && millis() - id(relay_off_ms) < 15000;
+                  return id(relay_command).state && !off_recently && !id(mux).passthrough() && !id(mux).exclusive();
           then:
             - lambda: |-
                 auto cmd = modbus_controller::ModbusCommandItem::create_write_single_command(id(charger), 112, 1);
@@ -289,6 +295,10 @@ globals:
     type: uint32_t
     initial_value: "0"
   - id: yambms_ccl_ms
+    type: uint32_t
+    initial_value: "0"
+  # When the Generator relay switch last went off (0 = not since boot): renewals wait 15 s after it.
+  - id: relay_off_ms
     type: uint32_t
     initial_value: "0"
 
