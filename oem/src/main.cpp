@@ -50,6 +50,7 @@ Rectifier g_psu1(g_txq, 1, WRITE_STORED_DEFAULTS);
 Rectifier g_psu2(g_txq, 2, WRITE_STORED_DEFAULTS);
 Controller g_ctl(g_psu1, g_psu2);
 OutageFlush g_outage;
+CanProbe g_probe(g_txq);
 Ui g_ui;
 RelayLogic g_relay;
 hw::Flash g_flash;
@@ -157,6 +158,7 @@ int main() {
   g_tel.psu[0] = &g_psu1;
   g_tel.psu[1] = &g_psu2;
   g_tel.ctl = &g_ctl;
+  g_tel.probe = &g_probe;
   float adc_v = NAN;
   bool dirty = false, restarting = false, relay = false;
   const uint32_t t0 = hw::millis();
@@ -173,9 +175,12 @@ int main() {
     while (can && hw::can_receive(rx)) {
       g_psu1.on_frame(rx, now);
       g_psu2.on_frame(rx, now);
+      g_probe.on_frame(rx);
+      g_tel.can_rx_frames++;
     }
     g_psu1.loop(now);
     g_psu2.loop(now);
+    g_probe.loop(now);
     if (g_outage.update(g_psu1.is_online() || g_psu2.is_online())) {
       g_txq.clear();  // both modules lost: what's queued or retrying is stale by the time they return
       if (can) hw::can_abort_tx();
@@ -268,6 +273,8 @@ int main() {
       g_tel.uptime_s = uptime_s;
       g_tel.now_ms = now;
       g_tel.menu_open = g_ui.in_menu();  // M7: settings writes are refused while the menu holds its copy
+      g_tel.can_started = can;
+      g_tel.can_err = can ? hw::can_error() : 0;
 
       // A send that never finishes mustn't hold DE high, or block the save, a line change or a reboot, for good.
       if (hw::rs485_tx_busy() && now - mb_tx_start > MB_TX_TIMEOUT_MS) {
@@ -315,6 +322,7 @@ int main() {
             }
             if (c.clear_fault) g_ctl.clear_fault();
             if (c.charge_now) g_ctl.charge_now();
+            if (c.can_probe) g_probe.request(now);
             if (c.diag_stop) g_ctl.stop_diag();
             if (c.diag_start) {
               g_ctl.start_diag(float(c.diag_v100) / 100.0f, float(c.diag_a10) / 10.0f, uint8_t(c.diag_mask),

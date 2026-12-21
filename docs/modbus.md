@@ -56,6 +56,14 @@ holds PSU1 out of standby at 53.20 V and 0 A for 60 s (PSU2 stands by), whatever
 of it, and a later lower Max current caps it again. The voltage can't exceed Charge V. `diag off`, any pause command, a
 fault, a BMS alarm or stop, a high cell, E17, the Up + Down restart or the timeout ends it.
 
+**CAN probe (HR 134, firmware 3.15).** For a module that stays offline. The firmware only talks to module addresses 1
+and 2, so a module that came up on another address looks the same as a dead one. `oem_modbus.py ... can-probe` sends one
+read of the slot ID to address 0, which modules answer whatever their address, waits 1.5 s and prints who replied (IR
+43-49), along with the CAN controller's error state and counters (IR 40-42). It only reads, so it is safe while charging.
+A healthy charger shows two replies, with slot IDs `01 01` and `01 02`. One reply means the other module isn't
+answering on CAN at all (no power, or a fault in the module or its slot). Two replies with PSU2 still offline mean the
+module is alive but not on address 2.
+
 A pause (HR 110 or the panel) survives a watchdog reset and a reboot by HR 120 (including `--modbus-reboot`), but not a
 power-cycle.
 

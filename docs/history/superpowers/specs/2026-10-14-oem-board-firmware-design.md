@@ -244,6 +244,11 @@ turns off after *Backlight timeout*.
 | 19 | Relay watchdog time left (firmware 3.14) | s; 0 with the relay command off, 0xFFFF with the watchdog off (HR 17 = 0) |
 | 20–29 | PSU 1 | see below |
 | 30–39 | PSU 2 | see below |
+| 40 | CAN: replies received from the modules since boot (firmware 3.15) | count, wraps at 65536 |
+| 41 | CAN state (3.15) | b0 error warning, b1 error passive, b2 bus off, b4–6 last error code (1 stuff, 2 form, 3 no acknowledge, 4 bit recessive, 5 bit dominant, 6 CRC), b8 controller started, b9 probe under way |
+| 42 | CAN error counters (3.15) | receive << 8 \| transmit |
+| 43 | Replies to the last CAN probe, HR 134 (3.15) | count; 0xFFFF = no probe since boot |
+| 44–49 | The first three probe replies (3.15) | address, slot ID pairs; 0xFFFF where there was none |
 
 PSU block layout, at base 20 or 30:
 
@@ -309,6 +314,7 @@ Runtime, not persisted:
 | 131 | Override voltage, V ×100: 42.00 V up to Charge V |
 | 132 | Override current per module, A ×10: 0 up to Max current |
 | 133 | Override modules: bit 0 = PSU1, bit 1 = PSU2 |
+| 134 | Write 1 to probe the CAN bus (firmware 3.15): one read of the slot ID register (0x0006) to address 0, which modules answer whatever their address. Replies are collected for 1 s into IR 43–49. Read only: no module setting changes. Reads 0 |
 
 Registers 101–107 are used only in Modbus source mode. In the other modes they can be written but are ignored.
 
