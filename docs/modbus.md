@@ -56,6 +56,12 @@ holds PSU1 out of standby at 53.20 V and 0 A for 60 s (PSU2 stands by), whatever
 of it, and a later lower Max current caps it again. The voltage can't exceed Charge V. `diag off`, any pause command, a
 fault, a BMS alarm or stop, a high cell, E17, the Up + Down restart or the timeout ends it.
 
+**Module temperatures and fans (firmware 3.15).** Each module's block (IR 20-29 and 30-39) carries its inlet
+temperature (+4), heatsink temperature (+5) and two fan speeds in rpm (+6, +7), read from the module about once a
+second; `status` prints them. The fans are the module's own business: they stop in standby and speed up with load, and
+no command for them is known. A fan fault is alarm bit 4, which stops charging with **E4**. Before 3.15 the inlet
+temperature and fan speeds read not available.
+
 **CAN probe (HR 134, firmware 3.15).** For a module that stays offline. The firmware only talks to module addresses 1
 and 2, so a module that came up on another address looks the same as a dead one. `oem_modbus.py ... can-probe` sends one
 read of the slot ID to address 0, which modules answer whatever their address, waits 1.5 s and prints who replied (IR

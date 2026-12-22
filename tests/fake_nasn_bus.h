@@ -13,7 +13,8 @@ struct FakeModule {
   explicit FakeModule(uint8_t a) : addr(a) {}
 
   uint8_t addr;
-  float battery_v = 52.0f, vin = 230.0f, heatsink_c = 35.0f;
+  float battery_v = 52.0f, vin = 230.0f, heatsink_c = 35.0f, inlet_c = 25.0f;
+  bool has_fan_registers = true;  // false: reads of 0x0180, 0x0242 and 0x0243 fail with status 2
   float vout_set = 54.0f, ilimit = 5.0f, default_v = 54.0f, default_a = 5.0f;
   int standby = 0;
   uint32_t alarm = 0;           // low 32 bits of the 0x0183 value
@@ -39,9 +40,12 @@ struct FakeModule {
       case 0x0175: return t(vout());
       case 0x0178: return t(vin);
       case 0x0182: return t(iout());
+      case 0x0180: ok = has_fan_registers; return t(inlet_c);
       case 0x0183: return alarm;
       case 0x0184: return t(vout());
       case 0x0235: return t(heatsink_c);
+      case 0x0242: ok = has_fan_registers; return standby ? 0 : 6000;  // fans stop in standby
+      case 0x0243: ok = has_fan_registers; return standby ? 0 : 6150;
       case 0x022D: return uint64_t(std::lround(ilimit * 1023.0f / 52.0f));
       case 0x022F: return uint64_t(std::lround(vout_set * 1023.0f));
       default: ok = false; return 0;

@@ -239,11 +239,13 @@ class OemRegisters : public RegisterBank {
       case 1: return mb_u16(r.output_voltage(), 100.0f);
       case 2: return mb_u16(r.output_current(), 10.0f);
       case 3: return mb_u16(r.input_voltage(), 10.0f);
-      case 4: return 0x7FFF;  // inlet temperature: not measured
+      case 4: return mb_i16(r.inlet_temperature(), 10.0f);
       case 5: return mb_i16(r.heatsink_temperature(), 10.0f);
+      case 6: return r.fan_rpm(0);
+      case 7: return r.fan_rpm(1);
       case 8: return uint16_t(r.alarms() >> 16);
       case 9: return uint16_t(r.alarms() & 0xFFFF);
-      default: return 0xFFFF;  // fans: not measured
+      default: return 0xFFFF;
     }
   }
 

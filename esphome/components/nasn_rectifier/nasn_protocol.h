@@ -41,6 +41,8 @@ constexpr uint16_t IOUT = 0x0182;
 constexpr uint16_t ALARMS = 0x0183;
 constexpr uint16_t ILIMIT = 0x022D;
 constexpr uint16_t VOUT_READBACK = 0x022F;  // the stock firmware's VOUT setpoint readback (x1023)
+constexpr uint16_t FAN1_RPM = 0x0242;  // fan tachometers: raw rpm, 0 with the fans stopped in standby
+constexpr uint16_t FAN2_RPM = 0x0243;
 }  // namespace reg
 
 using Frame = std::array<uint8_t, 8>;

@@ -37,6 +37,34 @@ static void test_comes_online_and_reads_telemetry() {
   CHECK(!g.r.faulted());
 }
 
+// Inlet temperature (0x0180) and fan speeds (0x0242 / 0x0243): 0 rpm in standby, the tachometers when running, and
+// unknown again once the module refuses the registers or goes offline.
+static void test_inlet_and_fans() {
+  Rig g;
+  g.mod.inlet_c = 18.25f;
+  CHECK(std::isnan(g.r.inlet_temperature()));
+  CHECK(g.r.fan_rpm(0) == oem::FAN_UNKNOWN && g.r.fan_rpm(1) == oem::FAN_UNKNOWN);
+  g.run(1000);
+  CHECK_NEAR(g.r.inlet_temperature(), 18.25, 0.01);
+  CHECK(g.r.fan_rpm(0) == 0 && g.r.fan_rpm(1) == 0);
+  g.r.set_target(54.0f, 5.0f);
+  g.r.set_standby(false);
+  g.run(2000);
+  CHECK(g.r.fan_rpm(0) == 6000 && g.r.fan_rpm(1) == 6150);
+  g.mod.has_fan_registers = false;
+  g.run(2000);
+  CHECK(g.r.is_online());
+  CHECK(std::isnan(g.r.inlet_temperature()));
+  CHECK(g.r.fan_rpm(0) == oem::FAN_UNKNOWN && g.r.fan_rpm(1) == oem::FAN_UNKNOWN);
+  g.mod.has_fan_registers = true;
+  g.run(2000);
+  CHECK(g.r.fan_rpm(0) == 6000);
+  g.mod.muted = true;
+  g.run(6000);
+  CHECK(!g.r.is_online());
+  CHECK(std::isnan(g.r.inlet_temperature()) && g.r.fan_rpm(0) == oem::FAN_UNKNOWN);
+}
+
 static void test_one_read_in_flight_with_spacing() {
   Rig g;
   g.mod.muted = true;  // nothing answers: each read waits out its 250 ms timeout
@@ -44,15 +72,15 @@ static void test_one_read_in_flight_with_spacing() {
   int reads = 0;
   for (const auto &f : g.bus.sent) reads += ((f.id >> 8) & 0xFF) == 0x82;
   CHECK(reads == 4);  // at 0, 250, 500 and 750 ms
-  Rig h;             // answered at once: one read per 20 ms until the 12-register cycle is done
+  Rig h;             // answered at once: one read per 20 ms until the 15-register cycle is done
   h.run(1000);
   reads = 0;
   for (const auto &f : h.bus.sent) reads += ((f.id >> 8) & 0xFF) == 0x82;
-  CHECK(reads == 12);
+  CHECK(reads == 15);
   h.run(1000);  // the next cycle starts a second after the first
   reads = 0;
   for (const auto &f : h.bus.sent) reads += ((f.id >> 8) & 0xFF) == 0x82;
-  CHECK(reads == 24);
+  CHECK(reads == 30);
 }
 
 static void test_offline_after_5s_silence() {
@@ -234,6 +262,7 @@ static void test_ignores_other_address() {
 
 int main() {
   test_comes_online_and_reads_telemetry();
+  test_inlet_and_fans();
   test_one_read_in_flight_with_spacing();
   test_offline_after_5s_silence();
   test_setpoints_on_change_and_keepalive();

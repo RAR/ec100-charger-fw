@@ -21,6 +21,7 @@ constexpr uint32_t OFFLINE_MS = 5000;         // no good read reply this long: o
 constexpr uint32_t KEEPALIVE_MS = 5000;
 constexpr uint32_t SETPOINT_RETRY_MS = 50;    // a setpoint frame the TX queue refused goes again this soon
 constexpr int DEFAULT_WRITE_LIMIT = 3;        // stored-default rewrites per value per boot: each one costs module flash
+constexpr uint16_t FAN_UNKNOWN = 0xFFFF;      // fan_rpm() with no reading
 constexpr int DEFAULT_WRITES_PER_BOOT = 10;   // all stored-default writes per module per boot, whatever the values
 
 class Rectifier {
@@ -80,7 +81,13 @@ class Rectifier {
       return;
     }
     if (in_flight_ && reply->reg == in_flight_reg_) in_flight_ = false;
-    if (reply->status != 0) return;  // failed reads are not liveness
+    if (reply->status != 0) {  // failed reads are not liveness
+      // A module that refuses a display-only register shows it as not available rather than the last reading.
+      if (reply->reg == nasn::reg::TEMP_IN) inlet_c_ = NAN;
+      if (reply->reg == nasn::reg::FAN1_RPM) fan_rpm_[0] = FAN_UNKNOWN;
+      if (reply->reg == nasn::reg::FAN2_RPM) fan_rpm_[1] = FAN_UNKNOWN;
+      return;
+    }
     last_reply_ = now;
     if (!online_) set_online_(true);
     switch (reply->reg) {
@@ -101,6 +108,15 @@ class Rectifier {
         break;
       case nasn::reg::ALARMS:
         alarms_ = nasn::alarm_word(reply->value);
+        break;
+      case nasn::reg::TEMP_IN:
+        inlet_c_ = nasn::telemetry(reply->value);
+        break;
+      case nasn::reg::FAN1_RPM:
+        fan_rpm_[0] = fan_rpm_raw_(reply->value);
+        break;
+      case nasn::reg::FAN2_RPM:
+        fan_rpm_[1] = fan_rpm_raw_(reply->value);
         break;
       case nasn::reg::VOUT_DEFAULT:
         if (write_stored_defaults_)
@@ -161,6 +177,9 @@ class Rectifier {
   float output_current() const { return iout_; }
   float input_voltage() const { return vin_; }
   float heatsink_temperature() const { return heatsink_c_; }
+  float inlet_temperature() const { return inlet_c_; }
+  // Fan k (0 or 1) in rpm; FAN_UNKNOWN before the first reading and while offline.
+  uint16_t fan_rpm(int k) const { return fan_rpm_[k]; }
   uint32_t alarms() const { return alarms_; }
   uint32_t consecutive_write_errors() const { return consecutive_write_errors_; }
   uint8_t address() const { return address_; }
@@ -172,6 +191,8 @@ class Rectifier {
       nasn::reg::VOUT,         nasn::reg::VOUT_ALT,  nasn::reg::IOUT,          nasn::reg::INPUT_VOLTAGE,
       nasn::reg::TEMP_HEATSINK, nasn::reg::ALARMS,   nasn::reg::VOUT_SET,      nasn::reg::VOUT_READBACK,
       nasn::reg::ILIMIT,       nasn::reg::STANDBY,   nasn::reg::VOUT_DEFAULT,  nasn::reg::ILIMIT_DEFAULT,
+      // Shown only (IR +4, +6, +7); last, so they never delay the registers charging depends on.
+      nasn::reg::TEMP_IN,      nasn::reg::FAN1_RPM,  nasn::reg::FAN2_RPM,
   };
   static constexpr int POLL_COUNT = sizeof(POLL_REGS) / sizeof(POLL_REGS[0]);
 
@@ -190,6 +211,8 @@ class Rectifier {
   }
 
   bool send_(uint32_t id, const nasn::Frame &frame) { return can_.send(id, frame.data()); }
+
+  static uint16_t fan_rpm_raw_(uint64_t raw) { return raw >= FAN_UNKNOWN ? uint16_t(FAN_UNKNOWN - 1) : uint16_t(raw); }
 
   static constexpr uint8_t SEND_V = 1, SEND_A = 2, SEND_STANDBY = 4;
 
@@ -247,7 +270,8 @@ class Rectifier {
     // mailbox until it's back) says standby, 0 A. The controller says the same from its next tick.
     standby_ = true;
     target_a_ = 0.0f;
-    vout_ = vout_alt_ = iout_ = vin_ = heatsink_c_ = NAN;
+    vout_ = vout_alt_ = iout_ = vin_ = heatsink_c_ = inlet_c_ = NAN;
+    fan_rpm_[0] = fan_rpm_[1] = FAN_UNKNOWN;
     alarms_ = 0;
     consecutive_write_errors_ = 0;
     for (int i = 0; i < 3; i++) {
@@ -288,7 +312,8 @@ class Rectifier {
 
   bool online_ = false;
   uint32_t last_reply_ = 0;
-  float vout_ = NAN, vout_alt_ = NAN, iout_ = NAN, vin_ = NAN, heatsink_c_ = NAN;
+  float vout_ = NAN, vout_alt_ = NAN, iout_ = NAN, vin_ = NAN, heatsink_c_ = NAN, inlet_c_ = NAN;
+  uint16_t fan_rpm_[2] = {FAN_UNKNOWN, FAN_UNKNOWN};
   uint32_t alarms_ = 0, consecutive_write_errors_ = 0;
 };
 

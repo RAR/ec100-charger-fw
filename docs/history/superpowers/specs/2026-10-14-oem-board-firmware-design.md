@@ -258,10 +258,10 @@ PSU block layout, at base 20 or 30:
 | +1 | Vout, V × 100 |
 | +2 | Iout, A × 10 |
 | +3 | AC V × 10 |
-| +4 | Inlet temperature, °C × 10, signed |
+| +4 | Inlet temperature, °C × 10, signed (module register 0x0180; 0x7FFF before 3.15) |
 | +5 | Heatsink temperature, °C × 10, signed |
-| +6 | Fan 1 rpm |
-| +7 | Fan 2 rpm |
+| +6 | Fan 1 rpm (module register 0x0242; 0 in standby; 0xFFFF before 3.15) |
+| +7 | Fan 2 rpm (module register 0x0243) |
 | +8 | Alarm word, high 16 bits |
 | +9 | Alarm word, low 16 bits |
 
