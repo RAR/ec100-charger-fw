@@ -60,7 +60,8 @@ fault, a BMS alarm or stop, a high cell, E17, the Up + Down restart or the timeo
 temperature (+4), heatsink temperature (+5) and two fan speeds in rpm (+6, +7), read from the module about once a
 second; `status` prints them. The fans are the module's own business: they stop in standby and speed up with load, and
 no command for them is known. A fan fault is alarm bit 4, which stops charging with **E4**. Before 3.15 the inlet
-temperature and fan speeds read not available.
+temperature and fan speeds read not available. Temperatures below 0 °C are decoded as signed since 3.15; how the modules
+encode them has not been seen on a real module yet, so treat a sub-zero reading with care.
 
 **CAN probe (HR 134, firmware 3.15).** For a module that stays offline. The firmware only talks to module addresses 1
 and 2, so a module that came up on another address looks the same as a dead one. `oem_modbus.py ... can-probe` sends one

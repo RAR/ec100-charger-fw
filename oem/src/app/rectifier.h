@@ -104,13 +104,13 @@ class Rectifier {
         vin_ = nasn::telemetry(reply->value);
         break;
       case nasn::reg::TEMP_HEATSINK:
-        heatsink_c_ = nasn::telemetry(reply->value);
+        heatsink_c_ = nasn::temperature(reply->value);
         break;
       case nasn::reg::ALARMS:
         alarms_ = nasn::alarm_word(reply->value);
         break;
       case nasn::reg::TEMP_IN:
-        inlet_c_ = nasn::telemetry(reply->value);
+        inlet_c_ = nasn::temperature(reply->value);
         break;
       case nasn::reg::FAN1_RPM:
         fan_rpm_[0] = fan_rpm_raw_(reply->value);

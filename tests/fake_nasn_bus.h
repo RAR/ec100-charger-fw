@@ -30,7 +30,8 @@ struct FakeModule {
 
   uint64_t read(uint16_t reg, bool &ok) const {
     ok = true;
-    auto t = [](float x) { return uint64_t(std::lround(double(x) * 1024.0)); };
+    // Negative readings as 48-bit two's complement (an assumption: see nasn::temperature).
+    auto t = [](float x) { return uint64_t(std::lround(double(x) * 1024.0)) & 0xFFFFFFFFFFFFull; };
     switch (reg) {
       case 0x0006: return (uint64_t(0x0100) | addr) << 32;  // slot ID: top pin 1, bottom pin = the address
       case 0x0100: return uint64_t(std::lround(vout_set * 1023.0f));
