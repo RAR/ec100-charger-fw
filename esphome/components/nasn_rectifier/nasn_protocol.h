@@ -41,6 +41,8 @@ constexpr uint16_t IOUT = 0x0182;
 constexpr uint16_t ALARMS = 0x0183;
 constexpr uint16_t ILIMIT = 0x022D;
 constexpr uint16_t VOUT_READBACK = 0x022F;  // the stock firmware's VOUT setpoint readback (x1023)
+constexpr uint16_t FAN1_RPM = 0x0242;  // fan tachometers: raw rpm, 0 with the fans stopped in standby
+constexpr uint16_t FAN2_RPM = 0x0243;
 }  // namespace reg
 
 using Frame = std::array<uint8_t, 8>;
@@ -104,6 +106,19 @@ constexpr uint32_t STOCK_ALARM_MASK = 0x0852501F;
 inline uint32_t alarm_word(uint64_t value) { return uint32_t(value & 0xFFFFFFFFull); }
 
 inline float telemetry(uint64_t raw) { return float(raw) / TELEMETRY_SCALE; }
+
+// A temperature reading (/1024 °C) that may be below zero. How a module encodes that has not been observed, so both
+// likely forms are taken as negative: two's complement over the whole 48-bit value, or over its low 32 bits with the
+// top 16 clear. Neither can be a real positive reading (the smaller is over 2 million °C).
+inline float temperature(uint64_t raw) {
+  int64_t v = int64_t(raw & 0xFFFFFFFFFFFFull);
+  if (v & (1ll << 47)) {
+    v -= 1ll << 48;
+  } else if (v >> 32 == 0 && (v & (1ll << 31))) {
+    v -= 1ll << 32;
+  }
+  return float(v) / TELEMETRY_SCALE;
+}
 inline float setpoint_volts(uint64_t raw) { return float(raw) / SETPOINT_SCALE; }
 inline float setpoint_amps(uint64_t raw) { return float(raw) * NOMINAL_A / SETPOINT_SCALE; }
 

@@ -176,6 +176,26 @@ void test_waiting_and_e17() {
   CHECK(g.ir(3) == 17);
 }
 
+// Inlet temperature and fan speeds (IR +4, +6, +7, firmware 3.15): not available from a module that refuses the
+// registers or is offline.
+void test_psu_fans() {
+  Rig g;
+  g.m1.inlet_c = -2.5f;
+  g.m1.heatsink_c = -1.0f;
+  g.m2.has_fan_registers = false;
+  g.run_s(5);
+  CHECK(g.ir(24) == uint16_t(-25));  // below zero: signed
+  CHECK(g.ir(25) == uint16_t(-10));
+  CHECK(g.ir(26) == 0 && g.ir(27) == 0);  // standby: fans stopped (running fans: test_oem_rectifier)
+  CHECK(g.r2.is_online());  // the refused reads cost nothing else
+  CHECK(g.ir(34) == 0x7FFF && g.ir(36) == 0xFFFF && g.ir(37) == 0xFFFF);
+  CHECK(g.ir(35) == 350);
+  g.m1.muted = true;
+  g.run_s(7);
+  CHECK(!g.r1.is_online());
+  CHECK(g.ir(24) == 0x7FFF && g.ir(26) == 0xFFFF && g.ir(27) == 0xFFFF);
+}
+
 void test_psu_block() {
   Rig g;
   g.m2.heatsink_c = 35.0f;
@@ -186,9 +206,9 @@ void test_psu_block() {
   CHECK(g.ir(21) == uint16_t(std::lround(g.r1.output_voltage() * 100.0)));
   CHECK(g.ir(22) == 0);
   CHECK(g.ir(23) == 2300);
-  CHECK(g.ir(24) == 0x7FFF);
+  CHECK(g.ir(24) == 250);  // inlet 25.0 C
   CHECK(g.ir(25) == 350);
-  CHECK(g.ir(26) == 0xFFFF && g.ir(27) == 0xFFFF);
+  CHECK(g.ir(26) == 0 && g.ir(27) == 0);  // standby: fans stopped
   CHECK(g.ir(28) == 0 && g.ir(29) == 0);
   CHECK(g.ir(35) == 350);
   CHECK(g.ir(38) == 0x0001 && g.ir(39) == 0x0001);
@@ -668,6 +688,7 @@ int main() {
   test_modbus_limits_in_controller();
   test_waiting_and_e17();
   test_psu_block();
+  test_psu_fans();
   test_scaling();
   test_settings_writes();
   test_runtime_registers();

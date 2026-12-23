@@ -351,7 +351,8 @@ sensor:
     name: Uptime
   # --- status, IR 0-17 ---
   # One request for IR 0-39: 2026.9 derives each entity's width from value_type (register_count is gone), and
-  # reuse_previous_range: true on the entity after each gap in the used addresses (6, 14, 20, 25, 28, 35, 38) spans it.
+  # reuse_previous_range: true on the entity after each gap in the used addresses (6, 14, 20) spans it. 25, 28, 35 and
+  # 38 keep the flag from before the inlet and fan entities filled their gaps; it does nothing there.
   - platform: modbus_controller
     modbus_controller_id: charger
     id: ir_version
@@ -593,6 +594,45 @@ sensor:
       - lambda: "return x == 32767 ? NAN : x * 0.1f;"
   - platform: modbus_controller
     modbus_controller_id: charger
+    name: PSU1 inlet
+    register_type: read
+    address: 24
+    value_type: S_WORD
+    unit_of_measurement: °C
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+    entity_category: diagnostic
+    filters:
+      - lambda: "return x == 32767 ? NAN : x * 0.1f;"
+  - platform: modbus_controller
+    modbus_controller_id: charger
+    name: PSU1 fan 1
+    register_type: read
+    address: 26
+    value_type: U_WORD
+    unit_of_measurement: rpm
+    icon: mdi:fan
+    state_class: measurement
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    filters:
+      - lambda: "return x == 65535 ? NAN : x;"
+  - platform: modbus_controller
+    modbus_controller_id: charger
+    name: PSU1 fan 2
+    register_type: read
+    address: 27
+    value_type: U_WORD
+    unit_of_measurement: rpm
+    icon: mdi:fan
+    state_class: measurement
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    filters:
+      - lambda: "return x == 65535 ? NAN : x;"
+  - platform: modbus_controller
+    modbus_controller_id: charger
     name: PSU2 voltage
     register_type: read
     address: 31
@@ -640,6 +680,45 @@ sensor:
     accuracy_decimals: 1
     filters:
       - lambda: "return x == 32767 ? NAN : x * 0.1f;"
+  - platform: modbus_controller
+    modbus_controller_id: charger
+    name: PSU2 inlet
+    register_type: read
+    address: 34
+    value_type: S_WORD
+    unit_of_measurement: °C
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+    entity_category: diagnostic
+    filters:
+      - lambda: "return x == 32767 ? NAN : x * 0.1f;"
+  - platform: modbus_controller
+    modbus_controller_id: charger
+    name: PSU2 fan 1
+    register_type: read
+    address: 36
+    value_type: U_WORD
+    unit_of_measurement: rpm
+    icon: mdi:fan
+    state_class: measurement
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    filters:
+      - lambda: "return x == 65535 ? NAN : x;"
+  - platform: modbus_controller
+    modbus_controller_id: charger
+    name: PSU2 fan 2
+    register_type: read
+    address: 37
+    value_type: U_WORD
+    unit_of_measurement: rpm
+    icon: mdi:fan
+    state_class: measurement
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    filters:
+      - lambda: "return x == 65535 ? NAN : x;"
   - platform: modbus_controller
     modbus_controller_id: charger
     name: Modbus address

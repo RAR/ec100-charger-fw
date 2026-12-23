@@ -73,6 +73,8 @@ class FakeNasn:
             0x0182: t(iout),
             0x0183: self.alarm,
             0x0235: t(self.heatsink_c),  # heatsink, as the cooldown logic reads it
+            0x0242: 0 if self.standby else 6000,  # fan tachometers, rpm: stopped in standby
+            0x0243: 0 if self.standby else 6150,
             0x022D: round(self.ilimit * SETPOINT_SCALE / NOMINAL_A),
             0x022F: round(self.vout_set * SETPOINT_SCALE),  # VOUT readback, as checked by the stock firmware
         }

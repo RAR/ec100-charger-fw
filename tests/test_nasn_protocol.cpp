@@ -149,7 +149,17 @@ static void test_output_voltage() {
   CHECK(std::isnan(nasn::output_voltage(NAN, NAN)));
 }
 
+// Temperatures below zero: either two's complement width decodes as negative; positive readings are unchanged.
+void test_temperature() {
+  CHECK_NEAR(nasn::temperature(36267), 35.417, 0.001);
+  CHECK_NEAR(nasn::temperature(0), 0.0, 1e-6);
+  CHECK_NEAR(nasn::temperature(0xFFFFFFFFFC00ull), -1.0, 1e-6);  // 48-bit
+  CHECK_NEAR(nasn::temperature(0x0000FFFFEC00ull), -5.0, 1e-6);  // 32-bit, top 16 bits clear
+  CHECK_NEAR(nasn::temperature(0x00007FFFFFFFull), 2097152.0, 1.0);  // bit 31 clear: still positive
+}
+
 int main() {
+  test_temperature();
   test_ids();
   test_output_voltage();
   test_alarm_word();
