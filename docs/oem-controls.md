@@ -137,7 +137,7 @@ The SOC field alternates between the SOC and the code.
 | E8 | Power module output over-voltage latch | Stops charging |
 | E9 | Ambient over-temperature at a power module | Stops charging |
 | E10 | Uneven current between power modules | Stops charging |
-| E11 | Other power-module fault | Stops charging |
+| E11 | Other power-module fault | Stops charging. From 3.15 the charger tries to clear it, see below |
 | E12 | BMS alarm (Pylontech, EG4, JK, JK-PB or Modbus mode) | Stops while the alarm is reported |
 | E13 | A power module isn't following its settings | Stops charging |
 | E14 | Output over-voltage | Stops charging |
@@ -148,3 +148,10 @@ The SOC field alternates between the SOC and the code.
 A fault (E1-E14) clears by itself 30 s after its cause is gone; **Clear fault** over Modbus / Home Assistant
 clears it at once. E17 clears as soon as the battery reading is plausible again; the session it ended then needs the
 start rule (or Charge now) again.
+
+**E11 after a brownout (3.15).** A dip in the AC supply, such as a generator bogging down, can leave E11 set in a module
+that never lost power, and the module then keeps it for as long as it stands by. When E11 is a module's only alarm,
+with AC present and no other fault, the charger starts that module at 48 V (below the battery, so no current flows)
+for 20 s, 30 s after the fault appeared, to let it drop the alarm. It tries three times, 30 s apart, then leaves the
+module off. Whether a start clears the alarm is not confirmed on a charger yet; removing AC until the modules are off
+does clear it.

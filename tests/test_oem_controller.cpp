@@ -125,6 +125,78 @@ static void test_clear_fault_at_once() {
   CHECK(g.st.state == State::CHARGING && g.st.error == 0);
 }
 
+// A brownout leaves the E11 bits set in a module that stays in standby (seen on both chargers, 2026-12-29).
+static void test_e11_latch_cleared_by_a_start() {
+  Rig g;
+  g.adc_v = 52.0f;
+  g.ctl.charge_now();
+  g.run_s(10);
+  g.m2.alarm = 0x20C;
+  g.run_s(3);
+  CHECK(g.st.state == State::FAULT && g.st.error == 11);
+  CHECK(g.m1.standby == 1 && g.m2.standby == 1);
+  g.run_s(25);
+  CHECK(g.m2.standby == 1 && (g.m2.alarm & 0xC) != 0);  // not before E11_WAIT_MS
+  g.run_s(8);
+  CHECK(g.m2.standby == 0 && g.m1.standby == 1);  // started below the battery, alone
+  CHECK_NEAR(g.m2.vout_set, 48.0, 0.01);
+  CHECK_NEAR(g.m2.ilimit, 1.0, 0.1);
+  g.m2.alarm &= ~0xCu;  // and the bits go
+  g.run_s(3);
+  CHECK(g.m2.standby == 1 && g.st.state == State::FAULT);
+  g.run_s(40);
+  CHECK(g.st.state == State::CHARGING && g.st.error == 0);
+}
+
+static void test_e11_latch_that_stays_gives_up() {
+  Rig g;
+  g.adc_v = 52.0f;
+  g.ctl.charge_now();
+  g.run_s(10);
+  g.m1.alarm = 0x20C;
+  g.run_s(3);
+  CHECK(g.m1.standby == 1);
+  int starts = 0, was = 1;
+  for (int t = 0; t < 400; t++) {
+    g.run_s(1);
+    if (was == 1 && g.m1.standby == 0) starts++;
+    was = g.m1.standby;
+  }
+  CHECK(starts == E11_MAX_TRIES);
+  CHECK(g.m1.standby == 1 && g.st.state == State::FAULT && g.st.error == 11);
+}
+
+static void test_e11_recovery_not_for_other_faults() {
+  Rig g;
+  g.adc_v = 52.0f;
+  g.ctl.charge_now();
+  g.run_s(10);
+  g.m1.alarm = 0x20C | 1u << 17;  // E2 with the E11 bits, as on AC loss
+  g.run_s(3);
+  for (int t = 0; t < 120; t++) {
+    g.run_s(1);
+    CHECK(g.m1.standby == 1);
+  }
+  g.m1.alarm = 0x20C;  // E11 alone, but the other module has a different fault
+  g.m2.alarm = 1u << 12;
+  for (int t = 0; t < 120; t++) {
+    g.run_s(1);
+    CHECK(g.m1.standby == 1 && g.m2.standby == 1);
+  }
+  g.m2.alarm = 0;  // E11 alone, AC too low
+  g.m1.vin = 150.0f;
+  for (int t = 0; t < 120; t++) {
+    g.run_s(1);
+    CHECK(g.m1.standby == 1);
+  }
+  g.m1.vin = 230.0f;  // battery too low for a start below it
+  g.m1.battery_v = g.m2.battery_v = 48.5f;
+  for (int t = 0; t < 120; t++) {
+    g.run_s(1);
+    CHECK(g.m1.standby == 1);
+  }
+}
+
 static void test_overvoltage_e14() {
   Rig g;
   g.m1.battery_v = 59.0f;  // a module reading above HARD_MAX_V + 0.5 V faults whatever the state
@@ -703,6 +775,9 @@ int main() {
   test_one_module_takes_the_budget();
   test_alarm_fault_and_auto_clear();
   test_clear_fault_at_once();
+  test_e11_latch_cleared_by_a_start();
+  test_e11_latch_that_stays_gives_up();
+  test_e11_recovery_not_for_other_faults();
   test_overvoltage_e14();
   test_mismatch_e13();
   test_cooldown_before_standby();
