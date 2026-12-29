@@ -72,6 +72,49 @@ class SoftStart {
   float start_v_ = NAN;
 };
 
+// E11 recovery. A brownout (a generator bogging down) can leave the E11 alarm bits set in a module that never lost
+// power, and in standby they stay until AC is removed (seen on both chargers, 2026-12-29). So a module whose only
+// alarm is E11 is started as a cooldown is (48 V, below the battery: no current) for E11_RUN_MS, in case leaving
+// standby makes it drop the bits. After E11_MAX_TRIES it is left in standby; the count starts again once the alarm
+// has gone or the module has been offline.
+constexpr uint32_t E11_ALARM_BITS = 3u << 2;
+constexpr uint32_t E11_WAIT_MS = 30000;  // alarm present this long before a try, and between tries
+constexpr uint32_t E11_RUN_MS = 20000;   // the modules take ~7-8 s to wake
+constexpr int E11_MAX_TRIES = 3;
+constexpr float E11_MIN_AC_V = 180.0f;
+
+class LatchRecovery {
+ public:
+  // latched: the module reports E11 and nothing else. allowed: a start is safe and nothing else is wrong.
+  // True while the module should be running.
+  bool update(bool latched, bool allowed, uint32_t now) {
+    if (!latched) tries_ = 0;
+    if (!latched || !allowed) {
+      timing_ = running_ = false;
+      return false;
+    }
+    if (running_) {
+      if (now - since_ < E11_RUN_MS) return true;
+      running_ = timing_ = false;
+    }
+    if (tries_ >= E11_MAX_TRIES) return false;
+    if (!timing_) {
+      timing_ = true;
+      since_ = now;
+    }
+    if (now - since_ < E11_WAIT_MS) return false;
+    running_ = true;
+    since_ = now;
+    tries_++;
+    return true;
+  }
+
+ private:
+  bool timing_ = false, running_ = false;
+  int tries_ = 0;
+  uint32_t since_ = 0;
+};
+
 // E1-E11 from the 0x0183 alarm word, first match wins, as stock 08006d68 (docs/history/notes/findings-v2.md §5). E7 is
 // unused.
 inline uint8_t alarm_code(uint32_t a) {
@@ -232,6 +275,14 @@ class Controller {
     const float per_psu = charge::per_psu_current(total, healthy);
     float commanded = charging && !diag ? per_psu * float(healthy) : 0.0f;
     int cooling = 0;
+    bool latched[2], other_fault = false;
+    for (int k = 0; k < 2; k++) {
+      const Rectifier *r = rects_[k];
+      const uint32_t alarms = r->alarms() & nasn::STOCK_ALARM_MASK;
+      latched[k] = r->is_online() && alarms != 0 && (alarms & ~E11_ALARM_BITS) == 0 && !r->setpoint_mismatch() &&
+                   r->consecutive_write_errors() < 3;
+      other_fault = other_fault || (r->faulted() && !latched[k]);
+    }
     for (int k = 0; k < 2; k++) {
       Rectifier *r = rects_[k];
       const bool run =
@@ -245,7 +296,14 @@ class Controller {
       const bool may_rise = k == 0 || !lead_running_ || lead_ok_;
       const float module_v =
           soft_[k].update(run && !diag, std::isfinite(target_v) ? target_v : fb_v, battery_v, now, may_rise);
-      if (cooldown_[k].update(run, cool_ok && !halting_, r->heatsink_temperature(), now)) {
+      const bool cool = cooldown_[k].update(run, cool_ok && !halting_, r->heatsink_temperature(), now);
+      const bool recover_ok = state == charge::State::FAULT && !other_fault && !halting_ &&
+                              r->input_voltage() >= E11_MIN_AC_V &&
+                              r->output_voltage() >= charge::COOLDOWN_MIN_BATTERY_V;
+      if (recover_[k].update(latched[k], recover_ok, now)) {
+        r->set_target(charge::COOLDOWN_V, charge::COOLDOWN_A);
+        r->set_standby(false);
+      } else if (cool) {
         cooling++;
         r->set_target(charge::COOLDOWN_V, charge::COOLDOWN_A);
         r->set_standby(false);
@@ -342,6 +400,7 @@ class Controller {
   charge::RampLimiter ramp_;
   charge::CellLimiter cell_;
   charge::Cooldown cooldown_[2];
+  LatchRecovery recover_[2];
   SoftStart soft_[2];
   nasn::PersistTimer lead_timer_{SOFTSTART_LEAD_MS};
   bool lead_running_ = false, lead_ok_ = false;
