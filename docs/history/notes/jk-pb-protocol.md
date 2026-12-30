@@ -153,6 +153,12 @@ standard Modbus RTU. The register addresses ... are byte offsets", PBY:7-14). Bl
   (PBY:1368-1379). So the FC03 path seems to send each field big-endian, with the first-listed UINT8 first. PBY's own
   "balancing" `bitmask 0x01` on 0x12A6 (PBY:1310-1315) contradicts this. No raw FC03 reply hex exists in any source. **Check
   against a known value (cell count 0x106C = 16) before trusting it.**
+- **Confirmed in the field (2026-12-30, [#21](https://github.com/RAR/ec100-charger-fw/issues/21))** [F]: on two
+  JK-PB2A16S20P (hw 14A, sw 14.26) on RS485-2, with an ESP as the only master, a read of 12 registers from 0x1290
+  (`.. 03 12 90 00 0C`) was answered more than 5,000 times with none missed. 32-bit fields are big-endian, high word first
+  (0x1290 voltage, 0x1298 current, 0x12A0 alarms), and the two bytes of 0x12A6 come in record order: balancer first, SOC
+  second, so the SOC is the low byte of the word. Code: txubelaxu/esphome-jk-bms v2.5 (`live_interval`). Not run here;
+  our firmware uses the 0x1620 trigger (§3.1), not this path.
 - Largest block read known to work: 64 bytes (PBY:775-782). #882 shows a 27-register read at 0x12A6 failing with exception 04
   while another master shared the bus [F]. Keep reads ≤ 32 words.
 - A known address-map trap: 0x12AC is the *full charge capacity*, not the design capacity (#1011) [F].
@@ -176,8 +182,8 @@ Record framing: `55 AA EB 90`, [4] type, [5] frame counter, [6..298] data, [299]
 | 162 / 164 | 0x129C/9E | s16 0.1 °C | battery temp 1 / 2 | BLE:818-824 |
 | **166** | **0x12A0** | **u32** | **alarm bitmask** (table below) | BLE:827-831 (134+32); PBY:1269-1279 |
 | 170 | 0x12A4 | s16 mA | balance current | |
-| 172 | 0x12A6 lo | u8 | balancer 0 off / 1 charge / 2 discharge | BLE:852-853 |
-| **173** | 0x12A6 hi | u8 % | **SOC** | BLE:858 (141+32) |
+| 172 | 0x12A6, 1st byte | u8 | balancer 0 off / 1 charge / 2 discharge | BLE:852-853 |
+| **173** | 0x12A6, 2nd byte (low byte of the FC03 word) | u8 % | **SOC** | BLE:858 (141+32) |
 | 174 | 0x12A8 | s32 mAh | remaining capacity | |
 | 178 | 0x12AC | u32 mAh | full-charge capacity | |
 | 182 | 0x12B0 | u32 | cycle count | |
@@ -310,8 +316,8 @@ the **DIP-0 master pack's** RS485-1, but note it reports **only its own pack** (
 is seen.
 
 **Risks / open items**
-1. ~~The 0x1620 trigger is proven only on RS485-2.~~ Shown on RS485-1 with protocol 001 on 2026-10-16 [C]. The FC03 fallback has
-   unverified byte order for UINT8 pairs (§3.2).
+1. ~~The 0x1620 trigger is proven only on RS485-2.~~ Shown on RS485-1 with protocol 001 on 2026-10-16 [C]. The FC03 fallback's
+   byte order for UINT8 pairs is confirmed by a field report on hw 14A / sw 14.26 (§3.2, #21), not on our pack.
 2. RS485-1 may be taken by an inverter protocol, or multiplexed with CAN on older (V11) boards (0x1114 bit3).
 3. Modbus address 0 is non-standard. Our code must allow it.
 4. No reply-latency figure from any source. Allow at least 500 ms.
