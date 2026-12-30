@@ -320,7 +320,10 @@ is seen.
    byte order for UINT8 pairs is confirmed by a field report on hw 14A / sw 14.26 (§3.2, #21), not on our pack.
 2. RS485-1 may be taken by an inverter protocol, or multiplexed with CAN on older (V11) boards (0x1114 bit3).
 3. Modbus address 0 is non-standard. Our code must allow it.
-4. No reply-latency figure from any source. Allow at least 500 ms.
+4. Reply latency, FC03 only [F] (#21, two PB2A16S20P hw 14A / sw 14.26, 115200 baud, 24 bytes from 0x1290, end of
+   request to last byte of the answer, 5,800 reads): typically 8 ms, 99 % under 11 ms, slowest 17.8 ms, about 2.5 ms of
+   it the answer on the wire. No figure for the 0x1620 record (308 bytes, about 27 ms on the wire alone); our
+   JKPB_REPLY_MS of 750 ms stays.
 5. RS485-2 pinout and A/B labels come from contributors. Manuals are said to be wrong in places (PH).
 6. Alarm bit 4 fires at normal full charge. Bits 22/23 are numbered only by syssi.
 7. JK's own CVL/CCL algorithm for inverter protocols is unknown. Our CVL from CellRCV/RFV is an inference.
